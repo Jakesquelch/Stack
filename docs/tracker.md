@@ -68,3 +68,6 @@ Did a change to the leaderboard. Basically we had a few players that were joinin
 - Add a feature to write a note in the activity chat?
 - Have an override button for when chips don't settle and it is such a small discrepency that it's kind of pointless to mess around with.
 - Just add some new features that make it cooler, the main focus is the game screen as that is what people see for 90% of the time. Also the leaderboards could be changed too I guess? Having some more personal features ie pictures of people or something, or adding inside jokes/a bit of personality to the app could make it more fun. It's just for me and my mates anyway so it doesn't matter too much.
+
+2nd December:
+Adding online poker games
