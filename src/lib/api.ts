@@ -91,6 +91,7 @@ export function useLiveGame() {
           .from('games')
           .select('id, default_buy_in_pence, started_at, game_players(player_id, final_stack_pence)')
           .eq('status', 'live')
+          .eq('kind', 'in_person') // an online session can be live at the same time
           .maybeSingle(),
       )
       if (!game) return null
@@ -178,6 +179,7 @@ export function useResults() {
           .from('games')
           .select('id, started_at, finished_at, game_players(player_id, final_stack_pence, players(name))')
           .eq('status', 'finished')
+          .eq('kind', 'in_person') // online games get their own leaderboard
           .then(must),
         supabase.from('buy_ins').select('game_id, player_id, amount_pence').then(must),
       ])

@@ -142,8 +142,16 @@ const isChips = (n: unknown): n is number => typeof n === 'number' && Number.isS
  * @param seats players being dealt in, clockwise, all with chips
  * @param button index into `seats` of the dealer button
  * @param deck a shuffled full deck (use shuffledDeck()); tests pass a stacked one
+ * @param options.returning players coming back from sitting out. Each posts a live big blind
+ *   (topping up a small blind to a big one) so sitting out never dodges the blinds
  */
-export function startHand(blinds: Blinds, seats: readonly SeatInput[], button: number, deck: readonly Card[]): HandState {
+export function startHand(
+  blinds: Blinds,
+  seats: readonly SeatInput[],
+  button: number,
+  deck: readonly Card[],
+  options: { returning?: readonly string[] } = {},
+): HandState {
   const { smallBlind, bigBlind } = blinds
   if (!isChips(smallBlind) || !isChips(bigBlind) || smallBlind <= 0 || bigBlind < smallBlind) {
     throw new PokerError('bad_setup', `Bad blinds ${smallBlind}/${bigBlind}`)
@@ -157,6 +165,10 @@ export function startHand(blinds: Blinds, seats: readonly SeatInput[], button: n
   }
   if (!Number.isInteger(button) || button < 0 || button >= seats.length) throw new PokerError('bad_setup', 'Bad button')
   if (!isFullDeck(deck)) throw new PokerError('bad_setup', 'Deck must be a full 52-card deck')
+  const returning = options.returning ?? []
+  for (const id of returning) {
+    if (!seats.some((s) => s.id === id)) throw new PokerError('bad_setup', `${id} is returning but isn't dealt in`)
+  }
 
   const n = seats.length
   const state: HandState = {
@@ -194,6 +206,10 @@ export function startHand(blinds: Blinds, seats: readonly SeatInput[], button: n
 
   post(state, state.smallBlindSeat, smallBlind, 'post_sb')
   post(state, state.bigBlindSeat, bigBlind, 'post_bb')
+  // returning players post a live big blind: like the big blind, they get the option if nobody raises
+  state.players.forEach((p, seat) => {
+    if (returning.includes(p.id) && seat !== state.bigBlindSeat) post(state, seat, bigBlind, 'post_bb')
+  })
 
   // first to act preflop: heads-up the button (small blind), otherwise left of the big blind
   const first = n === 2 ? button : (state.bigBlindSeat + 1) % n
@@ -201,9 +217,11 @@ export function startHand(blinds: Blinds, seats: readonly SeatInput[], button: n
   return state
 }
 
+/** Brings the player's bet up to `blind` (or all-in if they have less) */
 function post(state: HandState, seat: number, blind: number, type: LogType) {
   const p = state.players[seat]
-  const amount = Math.min(blind, p.stack)
+  const amount = Math.min(blind - p.streetBet, p.stack)
+  if (amount <= 0) return
   commit(p, amount)
   state.log.push({ street: 'preflop', playerId: p.id, type, amount, to: p.streetBet, allIn: p.allIn || undefined })
 }

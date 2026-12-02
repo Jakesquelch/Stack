@@ -48,6 +48,7 @@ export type Database = {
           player_id: string
           recorded_by: string | null
         }
+        ComputedFields: never
         Insert: {
           amount_pence: number
           created_at?: string
@@ -94,6 +95,7 @@ export type Database = {
           game_id: string
           player_id: string
         }
+        ComputedFields: never
         Insert: {
           final_stack_pence?: number | null
           game_id: string
@@ -133,13 +135,16 @@ export type Database = {
           default_buy_in_pence: number
           finished_at: string | null
           id: string
+          kind: string
           started_at: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           default_buy_in_pence: number
           finished_at?: string | null
           id?: string
+          kind?: string
           started_at?: string
           status?: string
         }
@@ -147,6 +152,7 @@ export type Database = {
           default_buy_in_pence?: number
           finished_at?: string | null
           id?: string
+          kind?: string
           started_at?: string
           status?: string
         }
@@ -159,6 +165,7 @@ export type Database = {
           player_id: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           is_admin?: boolean
           joined_at?: string
@@ -188,6 +195,343 @@ export type Database = {
           },
         ]
       }
+      online_actions: {
+        Row: {
+          action: string
+          amount: number
+          created_at: string
+          hand_id: string
+          player_id: string
+          seq: number
+          street: string
+        }
+        ComputedFields: never
+        Insert: {
+          action: string
+          amount: number
+          created_at?: string
+          hand_id: string
+          player_id: string
+          seq: number
+          street: string
+        }
+        Update: {
+          action?: string
+          amount?: number
+          created_at?: string
+          hand_id?: string
+          player_id?: string
+          seq?: number
+          street?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "online_actions_hand_id_fkey"
+            columns: ["hand_id"]
+            isOneToOne: false
+            referencedRelation: "online_hands"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_actions_player_id_fkey"
+            columns: ["player_id"]
+            isOneToOne: false
+            referencedRelation: "leaderboard"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_actions_player_id_fkey"
+            columns: ["player_id"]
+            isOneToOne: false
+            referencedRelation: "players"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      online_hand_secrets: {
+        Row: {
+          hand: NonNullable<Json>
+          hand_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          hand: NonNullable<Json>
+          hand_id: string
+        }
+        Update: {
+          hand?: NonNullable<Json>
+          hand_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "online_hand_secrets_hand_id_fkey"
+            columns: ["hand_id"]
+            isOneToOne: true
+            referencedRelation: "online_hands"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      online_hands: {
+        Row: {
+          action_deadline: string | null
+          created_at: string
+          finished: boolean
+          hand_no: number
+          id: string
+          state: NonNullable<Json>
+          table_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          action_deadline?: string | null
+          created_at?: string
+          finished?: boolean
+          hand_no: number
+          id: string
+          state: NonNullable<Json>
+          table_id: string
+        }
+        Update: {
+          action_deadline?: string | null
+          created_at?: string
+          finished?: boolean
+          hand_no?: number
+          id?: string
+          state?: NonNullable<Json>
+          table_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "online_hands_table_id_fkey"
+            columns: ["table_id"]
+            isOneToOne: false
+            referencedRelation: "online_tables"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      online_presence: {
+        Row: {
+          last_seen: string
+          player_id: string
+          table_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          last_seen?: string
+          player_id: string
+          table_id: string
+        }
+        Update: {
+          last_seen?: string
+          player_id?: string
+          table_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "online_presence_player_id_fkey"
+            columns: ["player_id"]
+            isOneToOne: false
+            referencedRelation: "leaderboard"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_presence_player_id_fkey"
+            columns: ["player_id"]
+            isOneToOne: false
+            referencedRelation: "players"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_presence_table_id_fkey"
+            columns: ["table_id"]
+            isOneToOne: false
+            referencedRelation: "online_tables"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      online_seats: {
+        Row: {
+          bought_in: number
+          cashed_out: number
+          leave_after_hand: boolean
+          leaving: boolean
+          owes_big_blind: boolean
+          pending_top_up: number
+          player_id: string
+          seat_order: number
+          sit_out_next_bb: boolean
+          sit_out_next_hand: boolean
+          stack: number
+          status: string
+          table_id: string
+          time_bank_ms: number
+          timeouts: number
+        }
+        ComputedFields: never
+        Insert: {
+          bought_in?: number
+          cashed_out?: number
+          leave_after_hand?: boolean
+          leaving?: boolean
+          owes_big_blind?: boolean
+          pending_top_up?: number
+          player_id: string
+          seat_order: number
+          sit_out_next_bb?: boolean
+          sit_out_next_hand?: boolean
+          stack: number
+          status?: string
+          table_id: string
+          time_bank_ms: number
+          timeouts?: number
+        }
+        Update: {
+          bought_in?: number
+          cashed_out?: number
+          leave_after_hand?: boolean
+          leaving?: boolean
+          owes_big_blind?: boolean
+          pending_top_up?: number
+          player_id?: string
+          seat_order?: number
+          sit_out_next_bb?: boolean
+          sit_out_next_hand?: boolean
+          stack?: number
+          status?: string
+          table_id?: string
+          time_bank_ms?: number
+          timeouts?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "online_seats_player_id_fkey"
+            columns: ["player_id"]
+            isOneToOne: false
+            referencedRelation: "leaderboard"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_seats_player_id_fkey"
+            columns: ["player_id"]
+            isOneToOne: false
+            referencedRelation: "players"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_seats_table_id_fkey"
+            columns: ["table_id"]
+            isOneToOne: false
+            referencedRelation: "online_tables"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      online_tables: {
+        Row: {
+          big_blind: number
+          button_player: string | null
+          closing: boolean
+          created_at: string
+          disconnect_grace_seconds: number
+          finished_at: string | null
+          game_id: string | null
+          hand_count: number
+          host_player: string
+          id: string
+          max_buy_in: number
+          min_buy_in: number
+          mode: string
+          next_hand_at: string | null
+          small_blind: number
+          status: string
+          time_bank_seconds: number
+          turn_seconds: number
+          version: number
+        }
+        ComputedFields: never
+        Insert: {
+          big_blind: number
+          button_player?: string | null
+          closing?: boolean
+          created_at?: string
+          disconnect_grace_seconds?: number
+          finished_at?: string | null
+          game_id?: string | null
+          hand_count?: number
+          host_player: string
+          id?: string
+          max_buy_in: number
+          min_buy_in: number
+          mode: string
+          next_hand_at?: string | null
+          small_blind: number
+          status?: string
+          time_bank_seconds?: number
+          turn_seconds?: number
+          version?: number
+        }
+        Update: {
+          big_blind?: number
+          button_player?: string | null
+          closing?: boolean
+          created_at?: string
+          disconnect_grace_seconds?: number
+          finished_at?: string | null
+          game_id?: string | null
+          hand_count?: number
+          host_player?: string
+          id?: string
+          max_buy_in?: number
+          min_buy_in?: number
+          mode?: string
+          next_hand_at?: string | null
+          small_blind?: number
+          status?: string
+          time_bank_seconds?: number
+          turn_seconds?: number
+          version?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "online_tables_button_player_fkey"
+            columns: ["button_player"]
+            isOneToOne: false
+            referencedRelation: "leaderboard"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_tables_button_player_fkey"
+            columns: ["button_player"]
+            isOneToOne: false
+            referencedRelation: "players"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_tables_game_id_fkey"
+            columns: ["game_id"]
+            isOneToOne: false
+            referencedRelation: "games"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_tables_host_player_fkey"
+            columns: ["host_player"]
+            isOneToOne: false
+            referencedRelation: "leaderboard"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_tables_host_player_fkey"
+            columns: ["host_player"]
+            isOneToOne: false
+            referencedRelation: "players"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       players: {
         Row: {
           created_at: string
@@ -195,6 +539,7 @@ export type Database = {
           is_regular: boolean
           name: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -214,6 +559,7 @@ export type Database = {
           id: number
           passphrase_hash: string
         }
+        ComputedFields: never
         Insert: {
           id?: number
           passphrase_hash: string
@@ -232,6 +578,7 @@ export type Database = {
           id: string
           to_player: string
         }
+        ComputedFields: never
         Insert: {
           amount_pence: number
           from_player: string
@@ -297,6 +644,7 @@ export type Database = {
           rebuys: number | null
           total_in_pence: number | null
         }
+        ComputedFields: never
         Relationships: []
       }
     }
@@ -310,7 +658,21 @@ export type Database = {
         Returns: undefined
       }
       join_crew: { Args: { passphrase: string }; Returns: boolean }
-      ping: { Args: never; Returns: boolean }
+      my_hole_cards: { Args: { hand_id: string }; Returns: string[] }
+      ping: { Args: Record<PropertyKey, never>; Returns: boolean }
+      poker_heartbeat: { Args: { table_id: string }; Returns: string }
+      poker_load: { Args: { p_table_id: string }; Returns: Json }
+      poker_save: {
+        Args: {
+          p_actions: Json
+          p_hands: Json
+          p_seats: Json
+          p_table: Json
+          p_touch: string
+          p_version: number
+        }
+        Returns: number
+      }
       set_regular: {
         Args: { player_id: string; regular: boolean }
         Returns: undefined

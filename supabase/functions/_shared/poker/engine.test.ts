@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { newDeck, shuffledDeck } from './cards.ts'
-import { act, legalActions, PokerError, publicView, stacks, startHand, type HandState } from './engine.ts'
+import { act, legalActions, PokerError, potTotal, publicView, stacks, startHand, type HandState } from './engine.ts'
 import { deal, play, toActId } from './testing.ts'
 
 /** Expects `fn` to throw a PokerError with this code */
@@ -270,6 +270,50 @@ describe('short blinds', () => {
       [34, ['a']],
     ])
     expect(stacks(s)).toEqual({ a: 1014, b: 9, c: 980 })
+  })
+})
+
+describe('players coming back from sitting out', () => {
+  const blinds = { smallBlind: 10, bigBlind: 20 }
+  const seats = (ids: string[]) => ids.map((id) => ({ id, stack: 1000 }))
+
+  it('posts a live big blind and gets the option to check if nobody raises', () => {
+    // button a, sb b, bb c, d is back
+    let s = startHand(blinds, seats(['a', 'b', 'c', 'd']), 0, newDeck(), { returning: ['d'] })
+    expect(s.players[3].streetBet).toBe(20)
+    expect(s.log.filter((l) => l.type === 'post_bb').map((l) => l.playerId)).toEqual(['c', 'd'])
+    expect(toActId(s)).toBe('d') // first to act, already matched the big blind
+    expect(legalActions(s)!.canCheck).toBe(true)
+    s = play(s, [['d', 'check'], ['a', 'call'], ['b', 'call'], ['c', 'check']])
+    expect(s.phase).toBe('flop')
+    expect(potTotal(s)).toBe(80)
+  })
+
+  it('a returning small blind tops up to a full big blind', () => {
+    const s = startHand(blinds, seats(['a', 'b', 'c']), 0, newDeck(), { returning: ['b'] })
+    expect(s.players[1].streetBet).toBe(20)
+    expect(s.players[1].stack).toBe(980)
+    expect(s.log.map((l) => [l.playerId, l.type, l.amount])).toEqual([
+      ['b', 'post_sb', 10],
+      ['c', 'post_bb', 20],
+      ['b', 'post_bb', 10],
+    ])
+  })
+
+  it('a returning big blind just posts the big blind once', () => {
+    const s = startHand(blinds, seats(['a', 'b', 'c']), 0, newDeck(), { returning: ['c'] })
+    expect(s.players[2].streetBet).toBe(20)
+    expect(s.log).toHaveLength(2)
+  })
+
+  it('a short returning player goes all-in for what they have', () => {
+    const s = startHand(blinds, [...seats(['a', 'b', 'c']), { id: 'd', stack: 15 }], 0, newDeck(), { returning: ['d'] })
+    expect(s.players[3].allIn).toBe(true)
+    expect(s.players[3].streetBet).toBe(15)
+  })
+
+  it('rejects a returning player who is not dealt in', () => {
+    rejects(() => startHand(blinds, seats(['a', 'b']), 0, newDeck(), { returning: ['z'] }), 'bad_setup')
   })
 })
 

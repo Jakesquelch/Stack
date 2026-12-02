@@ -1,0 +1,552 @@
+/**
+ * An online table: seats, the button, sitting out, top-ups, turn clocks and dealing hand after hand.
+ * Wraps the single-hand engine in engine.ts.
+ *
+ * Pure functions with no I/O, like the engine. The Edge Function loads a Table, calls apply(), and saves
+ * the result. Times are epoch milliseconds; the caller passes `now` so tests control the clock.
+ * All amounts are integer chips (pence in real mode).
+ *
+ * Rules (see docs/online-plan.md §2 and §6):
+ * - Seat order is the order around the table. A newcomer sits directly to the right of the button.
+ * - A hand is dealt to every active seat with chips, once 2+ of them are there.
+ * - Turn clock, then the player's time bank (if connected) or a one-off grace period (if disconnected),
+ *   then an automatic check/fold. Two timeouts in a row, or any timeout while disconnected, sits you out.
+ * - Anyone not dealt into a hand owes a big blind, posted live when they're next dealt in.
+ * - Leaving mid-hand folds you when your turn comes; you're cashed out when the hand ends (even if you'd
+ *   already folded: an uncalled bet can still come back to you).
+ */
+import { type RandomInt, secureRandomInt, shuffledDeck } from './cards.ts'
+import { act, type Action, type HandState, MAX_PLAYERS, potTotal, publicView, startHand } from './engine.ts'
+
+export type Mode = 'real' | 'casual'
+
+export type TableSettings = {
+  mode: Mode
+  smallBlind: number
+  bigBlind: number
+  minBuyIn: number
+  maxBuyIn: number
+  turnSeconds: number
+  timeBankSeconds: number
+  disconnectGraceSeconds: number
+}
+
+/** The one built-in profile: "Standard" */
+export const STANDARD_SETTINGS: Omit<TableSettings, 'mode'> = {
+  smallBlind: 10,
+  bigBlind: 20,
+  minBuyIn: 1500,
+  maxBuyIn: 3000,
+  turnSeconds: 30,
+  timeBankSeconds: 60,
+  disconnectGraceSeconds: 60,
+}
+
+/** No heartbeat for this long = disconnected */
+export const STALE_AFTER_MS = 20_000
+/** Pause after a hand ends so everyone can see the result */
+export const NEXT_HAND_DELAY_MS = 5_000
+/** Timeouts in a row (while connected) before you're sat out */
+export const TIMEOUTS_TO_SIT_OUT = 2
+
+export type SeatStatus = 'active' | 'sitting_out' | 'left'
+
+export type Seat = {
+  playerId: string
+  /** Position around the table, clockwise. Gaps are fine; left seats keep theirs so the button can move past them */
+  order: number
+  /** Chips behind. While dealt into a hand this is what's not yet bet */
+  stack: number
+  status: SeatStatus
+  /** Timeouts in a row */
+  timeouts: number
+  timeBankMs: number
+  /** Total bought in this session (first buy-in, re-sits and top-ups) */
+  boughtIn: number
+  /** Total taken away when leaving (or at the end of the session) */
+  cashedOut: number
+  sitOutNextHand: boolean
+  sitOutNextBigBlind: boolean
+  leaveAfterHand: boolean
+  /** Left mid-hand: folds on their turn, cashed out when the hand ends */
+  leaving: boolean
+  /** Top-up made during a hand, added when it ends */
+  pendingTopUp: number
+  /** Missed a hand: posts a live big blind when next dealt in */
+  owesBigBlind: boolean
+}
+
+export type ClockPhase = 'turn' | 'bank' | 'grace'
+
+export type Clock = {
+  playerId: string
+  /** Engine log length when the turn began, so each turn gets a fresh clock */
+  seq: number
+  phase: ClockPhase
+  /** When the normal turn clock ran (or runs) out */
+  turnEndsAt: number
+  /** When the player is timed out unless the phase moves on */
+  deadline: number
+}
+
+export type TableHand = {
+  id: string
+  handNo: number
+  engine: HandState
+  clock: Clock | null
+  /** Players who've had their disconnect grace this hand (one each) */
+  graceUsed: string[]
+  finished: boolean
+}
+
+export type Table = {
+  id: string
+  settings: TableSettings
+  status: 'open' | 'finished'
+  /** End session was pressed during a hand: finish when it ends */
+  closing: boolean
+  hostPlayer: string
+  buttonPlayer: string | null
+  /** No new hand before this time (the pause after a hand) */
+  nextHandAt: number | null
+  handCount: number
+  seats: Seat[]
+  hand: TableHand | null
+}
+
+export type Context = {
+  now: number
+  /** Last heartbeat per player (epoch ms) */
+  lastSeen: Record<string, number>
+  newId: () => string
+  randomInt?: RandomInt
+}
+
+/** What a player can ask for. Engine actions also need the hand number and log length they saw */
+export type Command =
+  | { type: 'sit'; buyIn: number }
+  | { type: 'top_up'; amount: number }
+  | { type: 'act'; action: Exclude<Action, { type: 'timeout' }>; handNo: number; seq: number }
+  | { type: 'tick' }
+  | { type: 'sit_out_next_hand'; on: boolean }
+  | { type: 'sit_out_next_bb'; on: boolean }
+  | { type: 'leave_after_hand'; on: boolean }
+  | { type: 'back' }
+  | { type: 'leave' }
+  | { type: 'end_session' }
+
+export type TableErrorCode =
+  | 'table_closed'
+  | 'already_seated'
+  | 'not_seated'
+  | 'table_full'
+  | 'bad_buy_in'
+  | 'bad_amount'
+  | 'top_up_too_big'
+  | 'no_hand'
+  | 'state_changed'
+  | 'no_chips'
+  | 'bad_command'
+
+export class TableError extends Error {
+  code: TableErrorCode
+  constructor(code: TableErrorCode, message: string) {
+    super(message)
+    this.code = code
+    this.name = 'TableError'
+  }
+}
+
+// ---------------------------------------------------------------- creating
+
+export function newTable(id: string, hostPlayer: string, settings: TableSettings): Table {
+  const s = settings
+  const ints = [s.smallBlind, s.bigBlind, s.minBuyIn, s.maxBuyIn, s.turnSeconds, s.timeBankSeconds, s.disconnectGraceSeconds]
+  if (!ints.every((n) => Number.isSafeInteger(n) && n >= 0)) throw new TableError('bad_command', 'Settings must be whole numbers')
+  if (s.smallBlind <= 0 || s.bigBlind < s.smallBlind) throw new TableError('bad_command', 'Bad blinds')
+  if (s.minBuyIn < s.bigBlind || s.maxBuyIn < s.minBuyIn) throw new TableError('bad_command', 'Bad buy-in range')
+  if (s.turnSeconds < 5) throw new TableError('bad_command', 'Turn clock too short')
+  return {
+    id,
+    settings: { ...s },
+    status: 'open',
+    closing: false,
+    hostPlayer,
+    buttonPlayer: null,
+    nextHandAt: null,
+    handCount: 0,
+    seats: [],
+    hand: null,
+  }
+}
+
+// ---------------------------------------------------------------- applying a command
+
+/**
+ * Runs any overdue timers, then the command, then moves the table along (auto-folds, ends hands, deals).
+ * Returns a new Table; the one passed in isn't changed. Throws TableError or PokerError if not allowed.
+ */
+export function apply(previous: Table, playerId: string, command: Command, ctx: Context): Table {
+  const t: Table = structuredClone(previous)
+  if (t.status === 'finished') {
+    if (command.type === 'tick') return t
+    throw new TableError('table_closed', 'This table has closed')
+  }
+
+  progress(t, ctx)
+  run(t, playerId, command, ctx)
+  progress(t, ctx)
+  checkChips(t)
+  return t
+}
+
+function run(t: Table, playerId: string, c: Command, ctx: Context) {
+  switch (c.type) {
+    case 'tick':
+      return
+    case 'sit':
+      return sit(t, playerId, c.buyIn)
+    case 'end_session':
+      if (t.status !== 'open') return
+      if (inProgress(t)) t.closing = true
+      else close(t)
+      return
+  }
+
+  const seat = mySeat(t, playerId)
+  switch (c.type) {
+    case 'top_up': {
+      if (!Number.isSafeInteger(c.amount) || c.amount <= 0) throw new TableError('bad_amount', 'Top up must be a whole amount above 0')
+      const room = t.settings.maxBuyIn - seat.stack - seat.pendingTopUp - chipsInPot(t, playerId)
+      if (c.amount > room) throw new TableError('top_up_too_big', `You can top up by at most ${Math.max(room, 0)}`)
+      if (inHand(t, playerId)) seat.pendingTopUp += c.amount
+      else seat.stack += c.amount
+      seat.boughtIn += c.amount
+      return
+    }
+
+    case 'act': {
+      const h = t.hand
+      if (!h || h.finished) throw new TableError('no_hand', 'No hand in progress')
+      if (h.handNo !== c.handNo || h.engine.log.length !== c.seq) throw new TableError('state_changed', 'The table moved on: try again')
+      const clock = h.clock
+      h.engine = act(h.engine, playerId, c.action)
+      if (clock?.playerId === playerId && clock.phase === 'bank') {
+        seat.timeBankMs = Math.max(0, seat.timeBankMs - Math.max(0, ctx.now - clock.turnEndsAt))
+      }
+      seat.timeouts = 0
+      syncStacks(t)
+      return
+    }
+
+    case 'sit_out_next_hand':
+      if (c.on && !dealtIn(t, playerId)) {
+        seat.status = 'sitting_out'
+        seat.sitOutNextHand = false
+      } else {
+        seat.sitOutNextHand = c.on
+      }
+      return
+
+    case 'sit_out_next_bb':
+      seat.sitOutNextBigBlind = c.on
+      return
+
+    case 'leave_after_hand':
+      if (c.on && !inHand(t, playerId)) cashOut(seat)
+      else seat.leaveAfterHand = c.on
+      return
+
+    case 'back':
+      if (seat.stack === 0 && seat.pendingTopUp === 0) throw new TableError('no_chips', 'Top up first')
+      seat.status = 'active'
+      seat.timeouts = 0
+      seat.sitOutNextHand = false
+      seat.sitOutNextBigBlind = false
+      return
+
+    case 'leave':
+      if (inHand(t, playerId)) seat.leaving = true
+      else cashOut(seat)
+      return
+
+    default:
+      throw new TableError('bad_command', `Unknown command ${(c as { type: string }).type}`)
+  }
+}
+
+function sit(t: Table, playerId: string, buyIn: number) {
+  if (t.closing) throw new TableError('table_closed', 'This table is closing')
+  const existing = t.seats.find((s) => s.playerId === playerId)
+  if (existing && existing.status !== 'left') throw new TableError('already_seated', "You're already sitting down")
+  if (seated(t).length >= MAX_PLAYERS) throw new TableError('table_full', `The table is full (${MAX_PLAYERS} players)`)
+  const { minBuyIn, maxBuyIn } = t.settings
+  if (!Number.isSafeInteger(buyIn) || buyIn < minBuyIn || buyIn > maxBuyIn) {
+    throw new TableError('bad_buy_in', `Buy in for between ${minBuyIn} and ${maxBuyIn}`)
+  }
+
+  // directly to the right of the button (just before it clockwise), or at the end if no hand has been dealt
+  const button = t.seats.find((s) => s.playerId === t.buttonPlayer)
+  let order: number
+  if (button) {
+    order = button.order
+    for (const s of t.seats) if (s.order >= order && s !== existing) s.order++
+  } else {
+    order = t.seats.reduce((max, s) => Math.max(max, s.order + 1), 0)
+  }
+
+  const seat: Seat = existing ?? {
+    playerId,
+    order,
+    stack: 0,
+    status: 'active',
+    timeouts: 0,
+    timeBankMs: t.settings.timeBankSeconds * 1000,
+    boughtIn: 0,
+    cashedOut: 0,
+    sitOutNextHand: false,
+    sitOutNextBigBlind: false,
+    leaveAfterHand: false,
+    leaving: false,
+    pendingTopUp: 0,
+    owesBigBlind: false,
+  }
+  // a returning player keeps their time bank (it lasts the whole session)
+  Object.assign(seat, { order, stack: buyIn, status: 'active', timeouts: 0, owesBigBlind: false })
+  seat.boughtIn += buyIn
+  if (!existing) t.seats.push(seat)
+}
+
+// ---------------------------------------------------------------- moving the table along
+
+/** Auto-acts for absent players, runs out clocks, ends hands and deals new ones, until it has to wait */
+function progress(t: Table, ctx: Context) {
+  for (let guard = 0; guard < 10_000; guard++) {
+    const h = t.hand
+    if (h && !h.finished) {
+      const e = h.engine
+      if (e.phase === 'complete') {
+        endHand(t, ctx)
+        continue
+      }
+      const actor = e.players[e.toAct!].id
+      const seat = seatOf(t, actor)
+      if (seat.leaving) {
+        engineAct(t, actor, { type: 'fold' })
+        continue
+      }
+      if (seat.status === 'sitting_out') {
+        engineAct(t, actor, { type: 'timeout' })
+        continue
+      }
+      if (!h.clock || h.clock.playerId !== actor || h.clock.seq !== e.log.length) {
+        const turnEndsAt = ctx.now + t.settings.turnSeconds * 1000
+        h.clock = { playerId: actor, seq: e.log.length, phase: 'turn', turnEndsAt, deadline: turnEndsAt }
+      }
+      if (ctx.now < h.clock.deadline) return
+      if (!extendClock(t, h.clock, seat, ctx)) timeOut(t, seat, ctx)
+      continue
+    }
+
+    if (t.closing) {
+      close(t)
+      return
+    }
+    if (t.nextHandAt !== null && ctx.now < t.nextHandAt) return
+    t.nextHandAt = null
+    if (!deal(t, ctx)) return
+  }
+  throw new Error('Table stuck in a loop')
+}
+
+/** The turn clock ran out: move to the time bank or the disconnect grace. False if neither is left */
+function extendClock(t: Table, clock: Clock, seat: Seat, ctx: Context): boolean {
+  if (clock.phase !== 'turn') return false
+  const h = t.hand!
+  if (connected(seat.playerId, ctx)) {
+    if (seat.timeBankMs <= 0) return false
+    clock.phase = 'bank'
+    clock.deadline = clock.turnEndsAt + seat.timeBankMs
+    return true
+  }
+  if (h.graceUsed.includes(seat.playerId)) return false
+  h.graceUsed.push(seat.playerId)
+  clock.phase = 'grace'
+  clock.deadline = clock.turnEndsAt + t.settings.disconnectGraceSeconds * 1000
+  return true
+}
+
+function timeOut(t: Table, seat: Seat, ctx: Context) {
+  const clock = t.hand!.clock!
+  if (clock.phase === 'bank') seat.timeBankMs = 0
+  engineAct(t, seat.playerId, { type: 'timeout' })
+  seat.timeouts++
+  // disconnected players are sat out straight away so they don't stall every hand
+  if (!connected(seat.playerId, ctx) || seat.timeouts >= TIMEOUTS_TO_SIT_OUT) seat.status = 'sitting_out'
+}
+
+function engineAct(t: Table, playerId: string, action: Action) {
+  t.hand!.engine = act(t.hand!.engine, playerId, action)
+  syncStacks(t)
+}
+
+function endHand(t: Table, ctx: Context) {
+  const h = t.hand!
+  h.finished = true
+  h.clock = null
+  syncStacks(t)
+  for (const s of seated(t)) {
+    s.stack += s.pendingTopUp
+    s.pendingTopUp = 0
+    if (s.leaving || s.leaveAfterHand) cashOut(s)
+  }
+  t.nextHandAt = ctx.now + NEXT_HAND_DELAY_MS
+}
+
+/** Deals the next hand if 2+ players can play. Returns false if not */
+function deal(t: Table, ctx: Context): boolean {
+  for (const s of seated(t)) {
+    if (s.sitOutNextHand) {
+      s.status = 'sitting_out'
+      s.sitOutNextHand = false
+    }
+  }
+
+  const ring = [...t.seats].sort((a, b) => a.order - b.order)
+  for (;;) {
+    const players = ring.filter((s) => s.status === 'active' && s.stack > 0)
+    if (players.length < 2) return false
+
+    // button: next player clockwise from the last button
+    const last = ring.find((s) => s.playerId === t.buttonPlayer)
+    let button = last ? players.findIndex((s) => s.order > last.order) : 0
+    if (button === -1) button = 0
+    const n = players.length
+    const bigBlind = players[n === 2 ? (button + 1) % n : (button + 2) % n]
+    if (bigBlind.sitOutNextBigBlind) {
+      bigBlind.status = 'sitting_out'
+      bigBlind.sitOutNextBigBlind = false
+      continue
+    }
+
+    const engine = startHand(
+      { smallBlind: t.settings.smallBlind, bigBlind: t.settings.bigBlind },
+      players.map((s) => ({ id: s.playerId, stack: s.stack })),
+      button,
+      shuffledDeck(ctx.randomInt ?? secureRandomInt),
+      { returning: players.filter((s) => s.owesBigBlind).map((s) => s.playerId) },
+    )
+    for (const s of seated(t)) s.owesBigBlind = !players.includes(s)
+    t.buttonPlayer = players[button].playerId
+    t.handCount++
+    t.hand = { id: ctx.newId(), handNo: t.handCount, engine, clock: null, graceUsed: [], finished: false }
+    syncStacks(t)
+    return true
+  }
+}
+
+function close(t: Table) {
+  for (const s of seated(t)) cashOut(s)
+  t.status = 'finished'
+  t.closing = false
+  t.nextHandAt = null
+}
+
+function cashOut(s: Seat) {
+  s.cashedOut += s.stack + s.pendingTopUp
+  Object.assign(s, {
+    stack: 0,
+    pendingTopUp: 0,
+    status: 'left',
+    sitOutNextHand: false,
+    sitOutNextBigBlind: false,
+    leaveAfterHand: false,
+    leaving: false,
+    owesBigBlind: false,
+    timeouts: 0,
+  })
+}
+
+// ---------------------------------------------------------------- helpers
+
+const seated = (t: Table) => t.seats.filter((s) => s.status !== 'left')
+const inProgress = (t: Table) => !!t.hand && !t.hand.finished
+
+function seatOf(t: Table, playerId: string): Seat {
+  const s = t.seats.find((x) => x.playerId === playerId)
+  if (!s) throw new Error(`No seat for ${playerId}`)
+  return s
+}
+
+function mySeat(t: Table, playerId: string): Seat {
+  const s = t.seats.find((x) => x.playerId === playerId)
+  if (!s || s.status === 'left') throw new TableError('not_seated', "You're not sitting at the table")
+  return s
+}
+
+/** In the current hand and still live (not folded), so their stack can still change */
+function dealtIn(t: Table, playerId: string): boolean {
+  return inProgress(t) && t.hand!.engine.players.some((p) => p.id === playerId && !p.folded)
+}
+
+/** In the current hand at all (even folded): the engine owns their stack until it ends */
+function inHand(t: Table, playerId: string): boolean {
+  return inProgress(t) && t.hand!.engine.players.some((p) => p.id === playerId)
+}
+
+function chipsInPot(t: Table, playerId: string): number {
+  if (!inProgress(t)) return 0
+  return t.hand!.engine.players.find((p) => p.id === playerId)?.totalBet ?? 0
+}
+
+function connected(playerId: string, ctx: Context): boolean {
+  return ctx.now - (ctx.lastSeen[playerId] ?? -Infinity) < STALE_AFTER_MS
+}
+
+/**
+ * Seats show the engine's stacks while a hand is on. That includes folded players: an uncalled bet can
+ * still come back to them, which is why nobody in a hand is cashed out until it ends.
+ */
+function syncStacks(t: Table) {
+  if (!t.hand) return
+  for (const p of t.hand.engine.players) {
+    const s = seatOf(t, p.id)
+    if (s.status !== 'left') s.stack = p.stack
+  }
+}
+
+/** Chips never appear or vanish: everything bought in is on the table, in the pot, or cashed out */
+export function checkChips(t: Table) {
+  const inPot = t.hand && !t.hand.finished ? potTotal(t.hand.engine) : 0
+  const held = t.seats.reduce((sum, s) => sum + s.stack + s.pendingTopUp + s.cashedOut, 0)
+  const boughtIn = t.seats.reduce((sum, s) => sum + s.boughtIn, 0)
+  if (held + inPot !== boughtIn) throw new Error(`Chip leak: bought in ${boughtIn}, but ${held} held + ${inPot} in the pot`)
+}
+
+/** Net result per player for the session (stack still on the table counts) */
+export function results(t: Table): { playerId: string; boughtIn: number; net: number }[] {
+  return t.seats.map((s) => ({
+    playerId: s.playerId,
+    boughtIn: s.boughtIn,
+    net: s.cashedOut + s.stack + s.pendingTopUp - s.boughtIn,
+  }))
+}
+
+/** The hand as everyone may see it: no deck, no hole cards except those shown at showdown */
+export function publicHand(h: TableHand) {
+  return {
+    handNo: h.handNo,
+    finished: h.finished,
+    clock: h.clock,
+    graceUsed: h.graceUsed,
+    ...publicView(h.engine, null),
+  }
+}
+
+
+/** When a client should next call tick (null if nothing is waiting on time) */
+export function nextDeadline(t: Table): number | null {
+  if (t.status !== 'open') return null
+  if (t.hand && !t.hand.finished) return t.hand.clock?.deadline ?? null
+  return t.nextHandAt
+}

@@ -1,6 +1,6 @@
 # Online Poker — Feature Plan
 
-An online No-Limit Texas Hold'em table inside Stack, so the crew can play from their own phones when we can't meet up. The in-person cash game tracker stays the main feature. Online play sits behind one button on the Game tab.
+An online No-Limit Texas Hold'em table inside Stack, so the crew can play from their own phones/laptops when we can't meet up. The in-person cash game tracker stays the main feature. Online play sits behind one button on the Game tab.
 
 Companion to [plan.md](plan.md). Everything there (passphrase, anonymous sign-ins, members, pence, settle-up) still applies.
 
@@ -9,7 +9,7 @@ Companion to [plan.md](plan.md). Everything there (passphrase, anonymous sign-in
 ## 1. Principles
 
 - **The tracker comes first.** Online poker must not add clutter to the 3-tab app. One entry point, and a full-screen table you can leave.
-- **The server deals.** Phones never see the deck or anyone else's cards. Every action is checked by the server, so nobody can cheat by editing the app.
+- **The server deals.** Phones/laptops never see the deck or anyone else's cards. Every action is checked by the server, so nobody can cheat by editing the app.
 - **Chips never appear or vanish.** Total chips on the table always equal total bought in. That makes real-money settle-up automatic: no miscounting at the end.
 - **Same settle-up as game night.** Real-money sessions end with the existing settle page and transfers in the group chat. No money is held by the app.
 - **£0 to run.** Fits within the Supabase free tier (Edge Functions, Realtime, Postgres).
@@ -69,6 +69,8 @@ On a laptop the tab title also flashes **● Your turn** so you notice from anot
 ### Between hands
 - **Top up:** same slider + box, capped so your stack can't go over the max buy-in (real mode: another buy-in row).
 - **Sit out / I'm back.**
+- **Table options drawer** (chevron, bottom-left): **Sit out next hand**, **Sit out next big blind**, **Leave after this hand**, **Top up**.
+  - Sitting out never dodges the blinds: when you come back you **post the big blind** before you're dealt in, whichever way you sat out.
 - **Leave table:** your stack is locked in as your cash-out (like cashing out early on game night). If you leave mid-hand you fold first.
 
 ### Ending the session
@@ -91,9 +93,15 @@ No new tab. New routes:
 The **online leaderboard** lives on the existing Leaderboard tab behind an **In person / Online** switch at the top, so no new tab. It's the same page as the home-game one: all-time and monthly views, badges and awards, built from real-mode online games only. It uses the same regulars/occasional list.
 
 ### Table layout — laptop (main target)
-- Wide oval table filling the window; seats spread evenly around it.
-- **Only seated players are drawn** (2–9), evenly spaced. No empty chairs; a **Sit down** button instead.
-- Your seat at the bottom centre with large cards; action bar under it with the raise slider and quick picks.
+**Chosen design: D3 "Lounge"** on the design canvas (https://claude.ai/artifact/DPM6t2G4GscDgjr8Z11wri#artboard-Lounge3).
+- Charcoal room, black top bar (menu, mute, "Stack Online · 10p / 20p", **Hand log** button).
+- Stadium table: dark rail, green felt band, inner felt, faint "STACK · No Limit Hold'em · stakes" on the felt.
+- **Only seated players are drawn** (2–9). No empty chairs; watchers get a **Sit down** button, which opens the buy-in picker (slider £15–£30 from £20, or type an amount).
+- **Name plates:** square avatar block (initial), name, divider, stack in green. Players still in the hand have two face-down cards tucked behind their plate; folded / sitting-out players are dimmed with a small tag.
+- **Cards:** big rank top-left with a small suit under it, large suit bottom-right. Your two cards are large and fanned behind your plate at the bottom centre.
+- Bets shown as a chip + amount in front of the player; **Pot** pill above the board.
+- **Actions (bottom right):** quick bets **⅓ Pot / ½ Pot / ¾ Pot / Pot / All-in**, amount box, slider, then raised **Fold** / **Call x** / **Raise to x** buttons with two-line labels.
+- **Hand log:** hidden by default; the top-bar button slides it in from the right.
 - **Keyboard shortcuts:** `F` fold, `C` check/call, `R` raise (opens slider, arrow keys adjust, `Enter` confirms), `Esc` cancels. Shown as small hints on the buttons.
 
 ### Table layout — phone (portrait, simpler)
@@ -266,9 +274,19 @@ create table online_actions (
 - [x] Random-game test: thousands of hands with random legal actions; chips always conserved, no negative stacks, hand always ends
 
 ### Phase O1 — Server
-- [ ] Migration: tables, RLS, `my_hole_cards`, `games.kind` and new `one_live_game`
-- [ ] Edge Function `poker`: create table, sit, act, tick, top up, sit out, leave, end session
-- [ ] Privacy test: no route lets a member see another player's hole cards or the deck
+Done on dev (2nd Dec); prod not yet.
+- [x] Migration: tables, RLS, `my_hole_cards`, `games.kind` and new `one_live_game` (`20261202190000_online_poker.sql`)
+- [x] Edge Function `poker`: create table, sit, act, tick, top up, sit out, leave, end session
+- [x] Privacy test: no route lets a member see another player's hole cards or the deck (`scripts/poker-privacy-check.ts`, passing on dev: tables, Realtime, `my_hole_cards`, load/save, non-members)
+
+How it's built, and where it differs from section 5:
+- **`table.ts`** (pure, Vitest): seats, button, sitting out, top-ups, clocks, hand-to-hand. `store.ts` maps it to rows. The Edge Function is a thin shell: load → `apply()` → save.
+- **One version per table** (`online_tables.version`), not per hand. `poker_load` reads everything in one snapshot; `poker_save` writes only what changed in one transaction, and fails if the version moved. The function retries; an `act` carries the hand number and log length it was made against, so a retry can't land on a different turn.
+- **Heartbeats go to `online_presence`**, not `online_seats`, so they don't push a Realtime update to everyone every 10s. `poker_heartbeat()` returns the server time for clock correction.
+- **`online_hand_secrets.hand`** holds the whole hand (deck, hole cards, clock) as one JSON value instead of `deck` + `hole_cards`.
+- **Seats are kept after leaving** (status `left`) with `bought_in` / `cashed_out`, which gives the casual results list and maps onto buy-ins / final stacks for real mode.
+- **Nobody in a hand is cashed out until it ends**, even after folding: an uncalled bet can still come back to them (found by the random-session test).
+- **Real mode is refused** by the function until Phase O3.
 
 ### Phase O2 — Casual mode table (laptop)
 - [ ] Lobby + Create table, buy-in slider + typed amount, laptop table screen, action bar with raise slider, keyboard shortcuts, Realtime updates
@@ -303,6 +321,8 @@ create table online_actions (
 6. **Timer:** 30s turn clock, 60s time bank per player per session (kicks in automatically, doesn't refill), 60s grace if disconnected, then check/fold.
 7. **Sounds:** your turn, 10s left, you win a pot. Mute toggle and tab title flash.
 8. **Game profiles (later):** v1 ships one built-in profile. Saved presets come later. Only ever **one table at a time**.
+9. **Table design:** D3 "Lounge" (section 3). Players will be able to pick table themes (felt, rail, card backs), saved per device.
+10. **Sitting out:** "Sit out next hand" and "Sit out next big blind" both exist; coming back always means posting the big blind.
 
 ## 11. Out of scope (for now)
 - Tournaments / Sit & Go
