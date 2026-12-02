@@ -1,0 +1,3 @@
+Sounds from "Casino Audio" (1.1) by Kenney (www.kenney.nl), CC0 1.0 public domain:
+http://creativecommons.org/publicdomain/zero/1.0/
+Converted from .ogg to mono .mp3 with ffmpeg so every browser (including Safari) can play them.

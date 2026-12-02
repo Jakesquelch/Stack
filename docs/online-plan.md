@@ -289,9 +289,29 @@ How it's built, and where it differs from section 5:
 - **Real mode is refused** by the function until Phase O3.
 
 ### Phase O2 — Casual mode table (laptop)
-- [ ] Lobby + Create table, buy-in slider + typed amount, laptop table screen, action bar with raise slider, keyboard shortcuts, Realtime updates
-- [ ] Turn clock, time bank, heartbeat + disconnect grace, the three sounds, mute, tab title flash
+- [x] Lobby + Create table, buy-in slider + typed amount, laptop table screen, action bar with raise slider, keyboard shortcuts, Realtime updates
+- [x] Turn clock, time bank, heartbeat + disconnect grace, the three sounds, mute, tab title flash
+
+Built 2nd Dec and tried on dev against a scripted player. Notes:
+- The table is a fixed 1280×800 "Lounge" stage scaled to the window (`src/pages/OnlineTable.tsx`); drawing helpers are in `src/lib/tableView.ts` (tested).
+- Sounds are made with Web Audio, so there are no files to ship (`src/lib/sounds.ts`). Mute is remembered per device.
+- The public hand state includes `legal` (what the player to act may do), so the app never works out the raise rules itself.
+- The pot pill sits under the board, so bets from the top seats have room above it; your own bet sits to the right of your cards.
+- Real mode stays off until Phase O3: the lobby only opens casual tables.
 - [ ] Play-test with the crew on laptops in casual mode before any money is involved
+
+### Phase O2.5 — Make it feel like a game
+The first play-test felt laggy, hard to follow and lifeless: the table showed the server's latest state rather than telling the story of the hand.
+- [x] Your action shows the instant you click (the server confirms in the background; refused actions roll back with a message)
+- [x] Last-action bubbles on every plate ("Check", "Raise to 80"), a glow and a clock ring round whoever's turn it is, the action bar slides in on your turn
+- [x] Dealing animation, bets sliding out and sweeping into the pot, board cards flipped one street at a time, showdown flips, the winning five cards lift, the pot flies to the winner and stacks count up
+- [x] All-in run-outs revealed one street at a time; the server waits longer before the next hand after a showdown (+2.5s) and per run-out street (+1.8s)
+- [x] Real card and chip recordings (Kenney "Casino Audio", CC0, in `public/sounds`): bets/calls/raises, folds, checks, the sweep into the pot, your win, 10s left, button presses. Dealing, board cards and your turn are silent (tried and disliked)
+- [x] Demo table at `/online/demo` (dev only): the real rules in the browser against bots, with no server, for tuning the feel
+- [x] Played on the demo table and tuned (3rd Dec)
+- [ ] Deploy the updated `poker` function (the longer pauses) and play-test with the crew
+
+How: `src/lib/tableStory.ts` turns each hand into beats (deal, each action, sweep, board, showdown, payout) and rebuilds the table after any number of them; `useStory` plays them with a pause after each (`beatDuration`). The story only grows, so live updates carry on from wherever the table had got to. Animations use Motion.
 
 ### Phase O3 — Real money
 - [ ] `games.kind`, link to `games` / `buy_ins` / `finish_game`, settle screen at End session, History shows online sessions with an "Online" label

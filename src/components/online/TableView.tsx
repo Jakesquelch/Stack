@@ -1,0 +1,752 @@
+import { AnimatePresence, motion } from 'motion/react'
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router'
+import type { LogEntry } from '../../../supabase/functions/_shared/poker/engine.ts'
+import { showError } from '../../lib/errors'
+import { parsePounds } from '../../lib/money'
+import { chipFormatter, type OnlineSeat, type OnlineTable, PokerCommandError, type PublicHand, stakes, useNow } from '../../lib/online'
+import { isMuted, play, setMuted, unlockSound } from '../../lib/sounds'
+import { type Pending, pendingEntry, withPending } from '../../lib/tableStory'
+import { betPosition, clockInfo, mmss, type Point, seatPositions, STAGE } from '../../lib/tableView'
+import { useStory } from '../../lib/useStory'
+import { ActionBar, type BetAction } from './ActionBar'
+import { BuyInDialog, GOLD_BUTTON, LoungeDialog, PLAIN_BUTTON } from './BuyInDialog'
+import { HandLog } from './HandLog'
+import { BetChip, NamePlate, PayoutChips, type PlateInfo } from './NamePlate'
+import { CardSpace, FlipCard } from './PlayingCard'
+
+const MAX_SEATS = 9
+/** Where the dealer sits (cards fly from here) and where the pot is */
+const DEALER: Point = { x: 640, y: 300 }
+const POT: Point = { x: 640, y: 367 }
+
+export type TableInfo = Pick<
+  OnlineTable,
+  'mode' | 'small_blind' | 'big_blind' | 'min_buy_in' | 'max_buy_in' | 'turn_seconds' | 'status' | 'closing' | 'next_hand_at' | 'hand_count'
+>
+export type SeatInfo = Pick<
+  OnlineSeat,
+  | 'player_id'
+  | 'seat_order'
+  | 'stack'
+  | 'status'
+  | 'time_bank_ms'
+  | 'bought_in'
+  | 'cashed_out'
+  | 'pending_top_up'
+  | 'sit_out_next_hand'
+  | 'sit_out_next_bb'
+  | 'leave_after_hand'
+  | 'leaving'
+>
+
+/** The charcoal room: a fixed 1280×800 stage, scaled to fill the window */
+export function Room({ children }: { children: ReactNode }) {
+  const [scale, setScale] = useState(1)
+  useLayoutEffect(() => {
+    const fit = () => setScale(Math.min(window.innerWidth / STAGE.width, window.innerHeight / STAGE.height))
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [])
+  return (
+    <div className="fixed inset-0 overflow-hidden bg-[#26272a] font-[Inter,system-ui,sans-serif] text-[#f3f4f6] tabular-nums">
+      <div
+        className="absolute top-1/2 left-1/2 origin-center"
+        style={{ width: STAGE.width, height: STAGE.height, transform: `translate(-50%, -50%) scale(${scale})` }}
+      >
+        {children}
+      </div>
+    </div>
+  )
+}
+
+function parserFor(mode: string) {
+  return mode === 'real'
+    ? parsePounds
+    : (text: string) => {
+        const t = text.trim().replace(/,/g, '')
+        return /^\d+$/.test(t) ? Number(t) : null
+      }
+}
+
+/** Plays the sound for a beat of the story */
+function playBeat(beat: NonNullable<ReturnType<typeof useStory>['beat']>, iWon: boolean) {
+  switch (beat.kind) {
+    case 'deal': // dealt in silence (the card-slide sound was too much)
+      break
+    case 'log': {
+      const t = beat.entry.type
+      if (t === 'check' || t === 'timeout_check') play('check')
+      else if (t === 'fold' || t === 'timeout_fold') play('fold')
+      else if (t !== 'return_uncalled' && t !== 'post_sb' && t !== 'post_bb') play('chips')
+      break
+    }
+    case 'sweep': // bets go into the pot in silence
+      break
+    case 'board': // the flop, turn and river are dealt in silence
+      break
+    case 'payout':
+      // only your own wins make a sound
+      if (iWon) play('win')
+      break
+  }
+}
+
+export function TableView({
+  table: t,
+  seats: allSeats,
+  hand: serverHand,
+  myPlayerId,
+  myCards,
+  nameOf,
+  serverNow,
+  send,
+  onBack,
+  extra,
+}: {
+  table: TableInfo
+  seats: SeatInfo[]
+  hand: PublicHand | null
+  myPlayerId: string
+  myCards: string[] | null
+  nameOf: (id: string) => string
+  serverNow: () => number
+  /** Sends a command; throws PokerCommandError if refused */
+  send: (body: Record<string, unknown>) => Promise<unknown>
+  onBack: () => void
+  /** Anything else to draw on the stage (the demo's controls) */
+  extra?: ReactNode
+}) {
+  const chips = useMemo(() => chipFormatter(t.mode), [t.mode])
+  const parseChips = parserFor(t.mode)
+
+  // ---- your action shows the moment you click; the server's version replaces it
+  const [pending, setPending] = useState<Pending | null>(null)
+  const [busy, setBusy] = useState(false)
+  const shownHand = useMemo(() => (serverHand ? withPending(serverHand, pending) : null), [serverHand, pending])
+  const { scene, beat, beatKey, settled } = useStory(shownHand, chips)
+
+  const run = async (body: Record<string, unknown>, optimistic?: LogEntry) => {
+    if (optimistic && serverHand) setPending({ handNo: serverHand.handNo, seq: serverHand.log.length, entry: optimistic })
+    setBusy(true)
+    try {
+      await send(body)
+      return true
+    } catch (e) {
+      setPending(null)
+      // someone else acted first: the live update shows what happened
+      if (!(e instanceof PokerCommandError && e.code === 'state_changed')) showError(e)
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+  // the server has caught up with the pending action (or moved on without it)
+  if (pending && serverHand && (serverHand.handNo !== pending.handNo || serverHand.log.length > pending.seq)) setPending(null)
+
+  const seated = allSeats.filter((s) => s.status !== 'left')
+  const me = seated.find((s) => s.player_id === myPlayerId) ?? null
+  const h = shownHand
+  const handLive = !!h && !h.finished
+  const inHandPlayer = h?.players.find((p) => p.id === myPlayerId) ?? null
+  const myTurn = handLive && settled && !pending && h.legal?.playerId === myPlayerId
+  const now = useNow(serverNow, 250, handLive || !!t.next_hand_at)
+  const clock = h && settled ? clockInfo(h.clock, now, t.turn_seconds) : null
+
+  const [dialog, setDialog] = useState<null | 'sit' | 'top_up' | 'menu' | 'end' | 'leave'>(null)
+  const [logOpen, setLogOpen] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(true)
+  const [muted, setMutedState] = useState(isMuted)
+
+  // ---- sounds: browsers only allow them after a click, so any click on the table unlocks them
+  useEffect(() => {
+    window.addEventListener('pointerdown', unlockSound, { once: true })
+    return () => window.removeEventListener('pointerdown', unlockSound)
+  }, [])
+
+  // ---- sounds: each beat as it's shown, your turn, 10s left; and the tab title
+  const iWon = (scene?.players[myPlayerId]?.won ?? 0) > 0
+  const lastBeat = useRef<string | null>(null)
+  useEffect(() => {
+    if (beat && beatKey !== lastBeat.current) playBeat(beat, iWon)
+    lastBeat.current = beatKey
+  }, [beat, beatKey, iWon])
+  // your turn has no sound (the action bar sliding up and the glow are the cue)
+  const turnKey = myTurn ? `${h!.handNo}-${h!.log.length}` : null
+  const ticked = useRef<string | null>(null)
+  useEffect(() => {
+    if (turnKey && clock && clock.playerId === myPlayerId && clock.secondsLeft <= 10 && clock.secondsLeft > 0 && ticked.current !== turnKey) {
+      ticked.current = turnKey
+      play('tick')
+    }
+  }, [turnKey, clock, myPlayerId])
+  useEffect(() => {
+    if (!myTurn) {
+      document.title = 'Stack'
+      return
+    }
+    let on = false
+    const id = setInterval(() => {
+      on = !on && document.hidden
+      document.title = on ? '● Your turn' : 'Stack'
+    }, 1000)
+    return () => {
+      clearInterval(id)
+      document.title = 'Stack'
+    }
+  }, [myTurn])
+
+  if (t.status === 'finished') return <Results table={t} seats={allSeats} name={nameOf} chips={chips} myPlayerId={myPlayerId} />
+
+  // ---- seats round the table, starting from me (or leaving the bottom free for watchers)
+  const start = me ? seated.indexOf(me) : 0
+  const ring = seated.map((_, i) => seated[(start + i) % seated.length])
+  const spots = seatPositions(ring.length, !!me)
+  const spotOf = (id: string) => spots[ring.findIndex((s) => s.player_id === id)]
+  const buttonId = h ? h.players[h.button]?.id : null
+  const n = h?.players.length ?? 0
+  /** Seconds until each of a player's two cards arrives: one at a time, starting left of the button */
+  const dealDelays = (id: string) => {
+    if (!h) return [0, 0]
+    const k = (h.players.findIndex((p) => p.id === id) - h.button - 1 + n) % n
+    return [k * 0.09, (n + k) * 0.09]
+  }
+  const winners = scene?.paidOut ? Object.entries(h?.result?.payouts ?? {}) : []
+  const winningCards = new Set(
+    scene?.paidOut && h?.result && !h.result.uncontested ? winners.flatMap(([id]) => h.result!.shown[id]?.best ?? []) : [],
+  )
+
+  const plateFor = (s: SeatInfo, at: Point): PlateInfo => {
+    const p = h?.players.find((x) => x.id === s.player_id)
+    const sp = p ? scene?.players[p.id] : undefined
+    const isMe = s.player_id === myPlayerId
+    const won = sp?.won ?? 0
+    const shown = h?.result?.shown[s.player_id]
+    const playerClock = clock && handLive && clock.playerId === s.player_id ? clock : null
+    const hasCards = !!p && !!scene?.dealt && (!sp?.folded || !!sp?.showCards)
+    const faceUp = !!sp?.showCards && !!p?.hole
+    let badge: string | null = null
+    if (won > 0) badge = shown && scene?.showdown ? `Wins ${chips(won)} · ${shown.name}` : `Wins ${chips(won)}`
+    else if (shown && sp?.showCards) badge = shown.name
+    else if (s.leaving || s.leave_after_hand) badge = 'Leaving'
+    else if (s.status === 'sitting_out') badge = 'Sitting out'
+    else if (sp?.allIn && handLive) badge = 'All-in'
+    else if (s.stack === 0 && !p) badge = 'Out of chips'
+    return {
+      playerId: s.player_id,
+      name: nameOf(s.player_id),
+      stack: sp ? sp.stack : s.stack,
+      cards: hasCards ? (faceUp ? p!.hole! : [null, null]) : null,
+      cardsFaceUp: faceUp,
+      liftCards: faceUp ? p!.hole!.map((c) => winningCards.has(c)) : [false, false],
+      dealDelays: dealDelays(s.player_id),
+      dealFrom: { x: DEALER.x - (at.x - 107), y: DEALER.y - (at.y - 38) },
+      dimmed: s.status === 'sitting_out' || (!!sp?.folded && handLive) || (s.stack === 0 && !p),
+      badge,
+      lastAction: sp?.lastAction ?? null,
+      isDealer: s.player_id === buttonId,
+      isMe,
+      isWinner: won > 0,
+      clock: playerClock
+        ? {
+            fraction: playerClock.fraction,
+            level: playerClock.level,
+            label:
+              playerClock.phase === 'bank'
+                ? `Time bank ${mmss(playerClock.secondsLeft)}`
+                : playerClock.phase === 'grace'
+                  ? `Reconnecting… ${mmss(playerClock.secondsLeft)}`
+                  : null,
+          }
+        : null,
+      handNo: h?.handNo ?? null,
+    }
+  }
+
+  const nextHandIn = t.next_hand_at ? Math.max(0, Math.ceil((Date.parse(t.next_hand_at) - now) / 1000)) : null
+  const readyCount = seated.filter((s) => s.status === 'active' && s.stack > 0).length
+  const myStatus = (() => {
+    if (!clock || clock.playerId !== myPlayerId) return ''
+    const bank = me ? ` · time bank ${mmss(me.time_bank_ms / 1000)}` : ''
+    return clock.phase === 'bank' ? `Using time bank: ${mmss(clock.secondsLeft)} left` : `${clock.secondsLeft}s left${bank} · keys F / C / R`
+  })()
+  const waitingText = (() => {
+    if (t.closing) return 'The session ends after this hand'
+    if (handLive) return settled && h.legal && h.legal.playerId !== myPlayerId ? `Waiting for ${nameOf(h.legal.playerId)}…` : ''
+    if (scene && !settled) return ''
+    if (nextHandIn !== null && readyCount >= 2) return nextHandIn > 0 ? `Next hand in ${nextHandIn}s` : 'Dealing…'
+    if (readyCount < 2) {
+      if (seated.length < 2) return 'Waiting for another player to sit down'
+      const broke = seated.filter((s) => s.stack === 0 && s.pending_top_up === 0 && s.player_id !== myPlayerId)
+      if (broke.length) return `Waiting for ${broke.map((s) => nameOf(s.player_id)).join(' and ')} to top up`
+      return 'Waiting for players to come back'
+    }
+    return ''
+  })()
+
+  const maxTopUp = me ? t.max_buy_in - me.stack - me.pending_top_up - (handLive ? (inHandPlayer?.totalBet ?? 0) : 0) : 0
+  const act = (action: BetAction) => {
+    if (!h) return
+    play('press')
+    void run({ type: 'act', handNo: h.handNo, seq: h.log.length, action }, pendingEntry(h, action) ?? undefined)
+  }
+  const command = (body: Record<string, unknown>, after?: () => void) => {
+    void run(body).then((ok) => ok && after?.())
+  }
+  const potText = (() => {
+    if (!h) return 'Waiting for the first hand'
+    if (scene?.paidOut)
+      return winners.map(([id, won]) => `${id === myPlayerId ? 'You win' : `${nameOf(id)} wins`} ${chips(won)}`).join(' · ')
+    return scene && scene.pot > 0 ? `Pot: ${chips(scene.pot)}` : ''
+  })()
+  const myScene = scene?.players[myPlayerId]
+  const myLift = myCards?.map((c) => winningCards.has(c)) ?? [false, false]
+
+  return (
+    <Room>
+      {/* top bar */}
+      <div className="absolute inset-x-0 top-0 z-[15] flex h-[52px] items-center justify-between border-b border-[#34363a] bg-[#0e0f10] pr-3 pl-2">
+        <div className="flex items-center gap-2">
+          <button
+            aria-label="Menu"
+            aria-expanded={dialog === 'menu'}
+            onClick={() => setDialog(dialog === 'menu' ? null : 'menu')}
+            className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border-2 border-[#e5e7eb] text-[#e5e7eb]"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
+          </button>
+          <button
+            aria-label={muted ? 'Turn sounds on' : 'Mute sounds'}
+            aria-pressed={muted}
+            onClick={() => {
+              setMuted(!muted)
+              setMutedState(!muted)
+              unlockSound()
+            }}
+            className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-[10px] border border-[#3a3c40] bg-[#1a1b1d] text-[#e5e7eb]"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M11 5L6 9H2v6h4l5 4V5z" />
+              {muted ? <path d="M22 9l-6 6M16 9l6 6" /> : <path d="M15.5 8.5a5 5 0 010 7" />}
+            </svg>
+          </button>
+        </div>
+        <div className="text-[17px] font-semibold text-[#f9fafb]">
+          Stack Online · {stakes(t)}
+          {t.mode === 'casual' && <span className="ml-2 text-[13px] font-medium text-[#c4c7cc]">casual</span>}
+        </div>
+        <button
+          onClick={() => setLogOpen(!logOpen)}
+          aria-pressed={logOpen}
+          className="flex min-h-11 cursor-pointer items-center gap-2 rounded-[10px] border px-3.5 text-[14px] font-semibold"
+          style={{ background: logOpen ? '#33353a' : '#1a1b1d', borderColor: logOpen ? '#e9c46a' : '#3a3c40' }}
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M8 6h12M8 12h12M8 18h12" />
+            <circle cx="4" cy="6" r="1" />
+            <circle cx="4" cy="12" r="1" />
+            <circle cx="4" cy="18" r="1" />
+          </svg>
+          Hand log
+        </button>
+      </div>
+
+      {dialog === 'menu' && (
+        <div className="absolute top-[56px] left-2 z-[16] flex w-60 flex-col rounded-xl border border-[#3a3c40] bg-[#1b1c1e] p-1.5 shadow-[0_16px_40px_rgba(0,0,0,0.6)]" role="menu">
+          <button role="menuitem" className="min-h-11 cursor-pointer rounded-lg px-3 text-left hover:bg-[#26272a]" onClick={onBack}>
+            Back to Stack
+          </button>
+          {me && (
+            <button role="menuitem" className="min-h-11 cursor-pointer rounded-lg px-3 text-left hover:bg-[#26272a]" onClick={() => setDialog('leave')}>
+              Leave table
+            </button>
+          )}
+          <button role="menuitem" className="min-h-11 cursor-pointer rounded-lg px-3 text-left text-[#fca5a5] hover:bg-[#26272a]" onClick={() => setDialog('end')}>
+            End session
+          </button>
+        </div>
+      )}
+
+      {/* the table */}
+      <div className="absolute top-[82px] left-[190px] h-[460px] w-[900px] rounded-[230px] bg-[#151617] shadow-[0_0_0_1px_#3a3c40,0_20px_50px_rgba(0,0,0,0.45)]">
+        <div className="absolute inset-5 rounded-[210px] bg-[#1d7a3a]" />
+        <div className="absolute inset-[52px] rounded-[178px] bg-[radial-gradient(ellipse_at_50%_40%,#1f7a3b_0%,#186a32_55%,#145a2a_100%)] shadow-[0_0_0_1px_rgba(255,255,255,0.06),inset_0_0_40px_rgba(0,0,0,0.25)]" />
+        <div className="pointer-events-none absolute inset-x-0 top-[318px] flex flex-col items-center gap-1.5" aria-hidden="true">
+          <div className="text-[48px] font-extrabold tracking-[0.18em] text-black/25">STACK</div>
+          <div className="text-[16px] font-medium text-white/15">No Limit Hold'em · {stakes(t)}</div>
+        </div>
+      </div>
+
+      {/* the board, then the pot under it */}
+      <div className="absolute inset-x-0 top-[236px] flex flex-col items-center gap-2.5">
+        <div className="relative flex gap-2">
+          {Array.from({ length: 5 }, (_, i) => (
+            <CardSpace key={i} />
+          ))}
+          <div className="absolute inset-0 flex gap-2">
+            <AnimatePresence>
+              {scene?.board.map((card, i) => (
+                <FlipCard
+                  key={`${h!.handNo}-${card}`}
+                  card={card}
+                  faceUp
+                  size="board"
+                  from={{ x: DEALER.x - (448 + i * 84), y: -40 }}
+                  delay={i < 3 ? i * 0.14 : 0}
+                  lift={winningCards.has(card)}
+                />
+              ))}
+            </AnimatePresence>
+          </div>
+        </div>
+        <motion.div
+          key={potText}
+          className="min-h-[30px] rounded-full bg-black/30 px-3.5 py-1 text-[15px] font-semibold text-[#f1e7b8] empty:invisible"
+          initial={{ scale: 0.92, opacity: 0.6 }}
+          animate={{ scale: 1, opacity: 1 }}
+          transition={{ duration: 0.25 }}
+          aria-live="polite"
+        >
+          {potText}
+        </motion.div>
+      </div>
+
+      {/* bets in front of players: out from the plate, then into the pot */}
+      <AnimatePresence>
+        {scene &&
+          ring.map((s, i) => {
+            const bet = scene.players[s.player_id]?.streetBet ?? 0
+            if (bet <= 0) return null
+            const at = betPosition(spots[i], !!me && i === 0)
+            return <BetChip key={`${h!.handNo}-${scene.street}-${s.player_id}`} at={at} from={spots[i]} to={POT} amount={chips(bet)} />
+          })}
+      </AnimatePresence>
+
+      {/* the pot going to the winner(s) */}
+      <AnimatePresence>
+        {winners.map(([id, won], i) =>
+          spotOf(id) ? <PayoutChips key={`${h!.handNo}-${id}`} from={POT} to={spotOf(id)} amount={chips(won)} delay={i * 0.25} /> : null,
+        )}
+      </AnimatePresence>
+
+      {/* my cards, fanned behind my plate */}
+      {me && (
+        <div className="absolute flex" style={{ left: spots[0].x - 81, top: spots[0].y - 134 }}>
+          <AnimatePresence>
+            {inHandPlayer &&
+              scene?.dealt &&
+              [0, 1].map((i) => (
+                <FlipCard
+                  key={`${h!.handNo}-mine-${i}`}
+                  card={myCards?.[i] ?? null}
+                  faceUp
+                  size="mine"
+                  from={{ x: DEALER.x - (spots[0].x - 81 + 42 + i * 84), y: DEALER.y - (spots[0].y - 134 + 59) }}
+                  delay={dealDelays(myPlayerId)[i]}
+                  rotate={i === 0 ? -6 : 6}
+                  lift={myLift[i] ?? false}
+                  dim={!!myScene?.folded}
+                />
+              ))}
+          </AnimatePresence>
+        </div>
+      )}
+
+      {ring.map((s, i) => (
+        <NamePlate key={s.player_id} at={spots[i]} info={plateFor(s, spots[i])} chips={chips} />
+      ))}
+
+      {/* status line under the table */}
+      <AnimatePresence>
+        {waitingText && !myTurn && me && (
+          <motion.div
+            key={waitingText}
+            className="absolute inset-x-0 top-[650px] text-center text-[15px] text-[#d1d5db]"
+            aria-live="polite"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+          >
+            {waitingText}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ===== seated ===== */}
+      {me && (
+        <>
+          <div
+            className="absolute z-[5] flex flex-col items-end gap-2 transition-[right,bottom] duration-300"
+            style={{ bottom: drawerOpen ? 80 : 16, right: logOpen ? 336 : 16 }}
+          >
+            <AnimatePresence mode="wait">
+              {myTurn && h ? (
+                <motion.div
+                  key={`turn-${h.handNo}-${h.log.length}`}
+                  initial={{ y: 40, opacity: 0 }}
+                  animate={{ y: 0, opacity: 1 }}
+                  exit={{ y: 24, opacity: 0, transition: { duration: 0.15 } }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                >
+                  <ActionBar hand={h} chips={chips} parseChips={parseChips} pending={busy} status={myStatus} onAct={act} />
+                </motion.div>
+              ) : me.status === 'sitting_out' || (me.stack === 0 && me.pending_top_up === 0 && !inHandPlayer) ? (
+                <motion.div key="away" className="flex w-[470px] flex-col items-end gap-2" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+                  <p className="text-[15px] text-[#d1d5db]">
+                    {me.stack === 0 ? "You're out of chips. Top up to keep playing." : "You're sitting out. You'll post the big blind when you come back."}
+                  </p>
+                  {me.stack === 0 ? (
+                    <button className={GOLD_BUTTON} onClick={() => setDialog('top_up')}>
+                      Top up
+                    </button>
+                  ) : (
+                    <button className={GOLD_BUTTON} disabled={busy} onClick={() => command({ type: 'back' })}>
+                      I'm back
+                    </button>
+                  )}
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
+          </div>
+
+          <button
+            onClick={() => setDrawerOpen(!drawerOpen)}
+            aria-label={drawerOpen ? 'Hide table options' : 'Show table options'}
+            aria-expanded={drawerOpen}
+            className="absolute left-5 z-[5] flex h-12 w-12 cursor-pointer items-center justify-center text-[#f3f4f6]"
+            style={{ bottom: drawerOpen ? 78 : 12 }}
+          >
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              {drawerOpen ? (
+                <>
+                  <path d="M6 5l6 6 6-6" />
+                  <path d="M6 11l6 6 6-6" />
+                </>
+              ) : (
+                <>
+                  <path d="M6 13l6-6 6 6" />
+                  <path d="M6 19l6-6 6 6" />
+                </>
+              )}
+            </svg>
+          </button>
+
+          <AnimatePresence>
+            {drawerOpen && (
+              <motion.div
+                className="absolute inset-x-0 bottom-0 z-[5] flex h-[68px] items-center gap-8 border-t border-[#34363a] bg-[#0e0f10] px-7"
+                initial={{ y: 68 }}
+                animate={{ y: 0 }}
+                exit={{ y: 68 }}
+                transition={{ duration: 0.25, ease: 'easeOut' }}
+              >
+                {(
+                  [
+                    ['sit_out_next_hand', 'Sit out next hand', me.sit_out_next_hand],
+                    ['sit_out_next_bb', 'Sit out next big blind', me.sit_out_next_bb],
+                    ['leave_after_hand', 'Leave after this hand', me.leave_after_hand],
+                  ] as const
+                ).map(([type, label, on]) => (
+                  <label key={type} className="flex min-h-11 cursor-pointer items-center gap-3 text-[16px]">
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      disabled={busy}
+                      onChange={() => command({ type, on: !on })}
+                      className="m-0 h-[22px] w-[22px] accent-[#e9c46a]"
+                    />
+                    {label}
+                  </label>
+                ))}
+                <span className="text-[13px] text-[#c4c7cc]">You'll post the big blind when you come back</span>
+                <button
+                  className="ml-auto min-h-11 cursor-pointer rounded-lg border border-[#44474c] bg-[#1b1c1e] px-[18px] text-[15px] font-semibold disabled:opacity-50"
+                  disabled={maxTopUp <= 0}
+                  onClick={() => setDialog('top_up')}
+                >
+                  {me.pending_top_up > 0 ? `Top up (+${chips(me.pending_top_up)} next hand)` : 'Top up'}
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </>
+      )}
+
+      {/* ===== watching ===== */}
+      {!me && (
+        <div className="absolute inset-x-0 bottom-9 flex flex-col items-center gap-2.5">
+          {waitingText && (
+            <p className="mb-3 text-[15px] text-[#d1d5db]" aria-live="polite">
+              {waitingText}
+            </p>
+          )}
+          <button
+            className={`${GOLD_BUTTON} min-h-16 min-w-[260px] text-[19px]`}
+            disabled={seated.length >= MAX_SEATS || t.closing}
+            onClick={() => {
+              unlockSound()
+              setDialog('sit')
+            }}
+          >
+            Sit down
+          </button>
+          <div className="text-[14px] text-[#d1d5db]">
+            Watching · {seated.length} of {MAX_SEATS} seats taken · buy-in {chips(t.min_buy_in)}–{chips(t.max_buy_in)}
+          </div>
+        </div>
+      )}
+
+      {extra}
+
+      <AnimatePresence>
+        {logOpen && (
+          <motion.div
+            className="absolute inset-0 z-10"
+            style={{ pointerEvents: 'none' }}
+            initial={{ x: 340 }}
+            animate={{ x: 0 }}
+            exit={{ x: 340 }}
+            transition={{ duration: 0.25, ease: 'easeOut' }}
+          >
+            <div style={{ pointerEvents: 'auto' }}>
+              <HandLog hand={h} name={nameOf} chips={chips} onClose={() => setLogOpen(false)} />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {dialog === 'sit' && (
+        <BuyInDialog
+          title="Buy in"
+          subtitle={`${stakes(t)} · between ${chips(t.min_buy_in)} and ${chips(t.max_buy_in)}`}
+          min={t.min_buy_in}
+          max={t.max_buy_in}
+          start={2000}
+          step={100}
+          chips={chips}
+          parseChips={parseChips}
+          unit={t.mode === 'real' ? '£' : ''}
+          confirmLabel={(a) => `Sit down for ${a}`}
+          pending={busy}
+          onConfirm={(buyIn) => command({ type: 'sit', buyIn }, () => setDialog(null))}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === 'top_up' && me && (
+        <BuyInDialog
+          title="Top up"
+          subtitle={`Up to ${chips(t.max_buy_in)} in total${handLive && inHandPlayer ? ' · added when this hand ends' : ''}`}
+          min={Math.min(100, maxTopUp)}
+          max={maxTopUp}
+          start={maxTopUp}
+          step={100}
+          chips={chips}
+          parseChips={parseChips}
+          unit={t.mode === 'real' ? '£' : ''}
+          confirmLabel={(a) => `Top up ${a}`}
+          pending={busy}
+          onConfirm={(amount) => command({ type: 'top_up', amount }, () => setDialog(null))}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === 'leave' && me && (
+        <LoungeDialog
+          title="Leave the table?"
+          subtitle={inHandPlayer && handLive && !inHandPlayer.folded ? "You'll fold this hand, then leave with your stack." : `You'll leave with ${chips(me.stack)}.`}
+          onClose={() => setDialog(null)}
+        >
+          <div className="flex gap-2.5">
+            <button className={`${PLAIN_BUTTON} flex-1`} onClick={() => setDialog(null)}>
+              Stay
+            </button>
+            <button className={`${GOLD_BUTTON} flex-1`} disabled={busy} onClick={() => command({ type: 'leave' }, () => setDialog(null))}>
+              Leave table
+            </button>
+          </div>
+        </LoungeDialog>
+      )}
+      {dialog === 'end' && (
+        <LoungeDialog
+          title="End the session?"
+          subtitle={
+            seated.length
+              ? `Everyone still seated (${seated.map((s) => nameOf(s.player_id)).join(', ')}) is cashed out${handLive ? ' when this hand ends' : ''}.`
+              : 'The table closes.'
+          }
+          onClose={() => setDialog(null)}
+        >
+          <div className="flex gap-2.5">
+            <button className={`${PLAIN_BUTTON} flex-1`} onClick={() => setDialog(null)}>
+              Keep playing
+            </button>
+            <button
+              className="min-h-[52px] flex-1 cursor-pointer rounded-[10px] border border-[#a33a3a] bg-[#7f2121] font-bold text-white disabled:opacity-50"
+              disabled={busy}
+              onClick={() => command({ type: 'end_session' }, () => setDialog(null))}
+            >
+              End session
+            </button>
+          </div>
+        </LoungeDialog>
+      )}
+    </Room>
+  )
+}
+
+/** Casual mode: who's up and who's down. Nothing is saved */
+function Results({
+  table,
+  seats,
+  name,
+  chips,
+  myPlayerId,
+}: {
+  table: TableInfo
+  seats: SeatInfo[]
+  name: (id: string) => string
+  chips: (n: number) => string
+  myPlayerId: string
+}) {
+  const rows = seats
+    .map((s) => ({ id: s.player_id, net: s.cashed_out + s.stack + s.pending_top_up - s.bought_in }))
+    .sort((a, b) => b.net - a.net)
+  const sign = (n: number) => (n > 0 ? `+${chips(n)}` : n < 0 ? `−${chips(-n)}` : chips(0))
+  return (
+    <Room>
+      <div className="absolute inset-0 flex items-center justify-center">
+        <motion.div
+          className="w-[480px] rounded-[14px] border border-[#3a3c40] bg-[#1b1c1e] p-7 shadow-[0_24px_60px_rgba(0,0,0,0.6)]"
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+        >
+          <h1 className="text-[22px] font-bold">Session over</h1>
+          <p className="mt-1 text-[14px] text-[#c4c7cc]">
+            {stakes(table)} · {table.hand_count} hands{table.mode === 'casual' ? ' · casual, nothing owed' : ''}
+          </p>
+          <ol className="mt-5 flex flex-col">
+            {rows.map((r, i) => (
+              <motion.li
+                key={r.id}
+                className="flex items-center justify-between border-b border-[#2b2d31] py-2.5 text-[16px]"
+                initial={{ opacity: 0, x: -10 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ delay: 0.15 + i * 0.08 }}
+              >
+                <span>{r.id === myPlayerId ? `${name(r.id)} (you)` : name(r.id)}</span>
+                <span className="font-semibold" style={{ color: r.net > 0 ? '#7fdc95' : r.net < 0 ? '#fca5a5' : '#d1d5db' }}>
+                  {sign(r.net)}
+                </span>
+              </motion.li>
+            ))}
+          </ol>
+          <Link to="/" className={`${GOLD_BUTTON} mt-6 flex w-full items-center justify-center`}>
+            Back to Stack
+          </Link>
+        </motion.div>
+      </div>
+    </Room>
+  )
+}

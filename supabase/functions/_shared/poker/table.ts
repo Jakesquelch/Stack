@@ -16,7 +16,7 @@
  *   already folded: an uncalled bet can still come back to you).
  */
 import { type RandomInt, secureRandomInt, shuffledDeck } from './cards.ts'
-import { act, type Action, type HandState, MAX_PLAYERS, potTotal, publicView, startHand } from './engine.ts'
+import { act, type Action, type HandState, legalActions, MAX_PLAYERS, potTotal, publicView, startHand } from './engine.ts'
 
 export type Mode = 'real' | 'casual'
 
@@ -46,6 +46,10 @@ export const STANDARD_SETTINGS: Omit<TableSettings, 'mode'> = {
 export const STALE_AFTER_MS = 20_000
 /** Pause after a hand ends so everyone can see the result */
 export const NEXT_HAND_DELAY_MS = 5_000
+/** Extra pause for a showdown (hands are turned over before the pot moves) */
+export const SHOWDOWN_EXTRA_MS = 2_500
+/** Extra pause per street dealt in an all-in run-out (the app reveals them one at a time) */
+export const RUNOUT_STREET_MS = 1_800
 /** Timeouts in a row (while connected) before you're sat out */
 export const TIMEOUTS_TO_SIT_OUT = 2
 
@@ -400,7 +404,17 @@ function endHand(t: Table, ctx: Context) {
     s.pendingTopUp = 0
     if (s.leaving || s.leaveAfterHand) cashOut(s)
   }
-  t.nextHandAt = ctx.now + NEXT_HAND_DELAY_MS
+  t.nextHandAt = ctx.now + nextHandDelay(h.engine)
+}
+
+/** Long enough for the app to play out the end of the hand before the next one is dealt */
+export function nextHandDelay(e: HandState): number {
+  if (e.result?.uncontested) return NEXT_HAND_DELAY_MS
+  const streetsWithAction = new Set(e.log.map((l) => l.street))
+  const runout = (['flop', 'turn', 'river'] as const).filter(
+    (street, i) => e.board.length >= 3 + i && !streetsWithAction.has(street),
+  ).length
+  return NEXT_HAND_DELAY_MS + SHOWDOWN_EXTRA_MS + runout * RUNOUT_STREET_MS
 }
 
 /** Deals the next hand if 2+ players can play. Returns false if not */
@@ -539,10 +553,13 @@ export function publicHand(h: TableHand) {
     finished: h.finished,
     clock: h.clock,
     graceUsed: h.graceUsed,
+    /** What the player to act may do (not secret: anyone could work it out from the actions) */
+    legal: h.finished ? null : legalActions(h.engine),
     ...publicView(h.engine, null),
   }
 }
 
+export type PublicHand = ReturnType<typeof publicHand>
 
 /** When a client should next call tick (null if nothing is waiting on time) */
 export function nextDeadline(t: Table): number | null {

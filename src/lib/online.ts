@@ -1,0 +1,204 @@
+// Online poker: reading the table, live updates, heartbeats, clock correction and sending commands.
+// The server (supabase/functions/poker) makes every change; this file only reads and asks.
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { PublicHand } from '../../supabase/functions/_shared/poker/table.ts'
+import type { Tables } from './database.types'
+import { formatPence } from './money'
+import { must, supabase } from './supabase'
+
+export type { PublicHand }
+export type OnlineTable = Tables<'online_tables'>
+export type OnlineSeat = Tables<'online_seats'>
+export type OnlineHand = Omit<Tables<'online_hands'>, 'state'> & { state: PublicHand }
+
+/** How often the app says "still here". The server counts you as gone after 20s without one */
+const HEARTBEAT_MS = 10_000
+/** Fallback refresh in case a live update is missed */
+const POLL_MS = 15_000
+
+/** Chips as text: £ in real mode, plain numbers in casual mode */
+export function chipFormatter(mode: string | undefined) {
+  return mode === 'real' ? formatPence : (n: number) => n.toLocaleString('en-GB')
+}
+
+/** "10p / 20p" or "10 / 20" */
+export function stakes(table: Pick<OnlineTable, 'mode' | 'small_blind' | 'big_blind'>) {
+  const f = (n: number) => (table.mode === 'real' && n < 100 ? `${n}p` : chipFormatter(table.mode)(n))
+  return `${f(table.small_blind)} / ${f(table.big_blind)}`
+}
+
+// ---------------------------------------------------------------- commands
+
+export class PokerCommandError extends Error {
+  code: string
+  constructor(code: string, message: string) {
+    super(message)
+    this.code = code
+  }
+}
+
+/** Sends a command to the poker Edge Function. Throws PokerCommandError with the server's message */
+export async function pokerCommand<T = { ok: true; serverNow: string; nextDeadline: string | null }>(
+  body: Record<string, unknown>,
+): Promise<T> {
+  const { data, error } = await supabase.functions.invoke('poker', { body })
+  if (error) {
+    const context = (error as { context?: Response }).context
+    const detail = await context?.json?.().catch(() => null)
+    if (detail?.error) throw new PokerCommandError(detail.error.code, detail.error.message)
+    throw error
+  }
+  return data as T
+}
+
+// ---------------------------------------------------------------- reading
+
+/** The open table, if there is one (for the Game tab and the lobby) */
+export function useOpenTable() {
+  return useQuery({
+    queryKey: ['online', 'open'],
+    queryFn: async () =>
+      must(await supabase.from('online_tables').select('*').eq('status', 'open').maybeSingle()) as OnlineTable | null,
+    refetchInterval: POLL_MS,
+  })
+}
+
+/** Everything about one table, kept live with Realtime */
+export function useTable(tableId: string) {
+  const queryClient = useQueryClient()
+
+  const table = useQuery({
+    queryKey: ['online', tableId, 'table'],
+    queryFn: async () => must(await supabase.from('online_tables').select('*').eq('id', tableId).single()) as OnlineTable,
+    refetchInterval: POLL_MS,
+  })
+  const seats = useQuery({
+    queryKey: ['online', tableId, 'seats'],
+    queryFn: async () =>
+      must(await supabase.from('online_seats').select('*').eq('table_id', tableId).order('seat_order')) as OnlineSeat[],
+    refetchInterval: POLL_MS,
+  })
+  const hand = useQuery({
+    queryKey: ['online', tableId, 'hand'],
+    queryFn: async () =>
+      must(
+        await supabase
+          .from('online_hands')
+          .select('*')
+          .eq('table_id', tableId)
+          .order('hand_no', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ) as OnlineHand | null,
+    refetchInterval: POLL_MS,
+  })
+
+  useEffect(() => {
+    const refetchAll = () => queryClient.invalidateQueries({ queryKey: ['online', tableId] })
+    const channel = supabase
+      .channel(`online-${tableId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'online_tables', filter: `id=eq.${tableId}` }, (p) => {
+        if (p.new && 'id' in p.new) queryClient.setQueryData(['online', tableId, 'table'], p.new as OnlineTable)
+        queryClient.invalidateQueries({ queryKey: ['online', 'open'] })
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'online_seats', filter: `table_id=eq.${tableId}` }, (p) => {
+        const row = p.new as OnlineSeat
+        if (!row?.player_id) return
+        queryClient.setQueryData(['online', tableId, 'seats'], (old: OnlineSeat[] | undefined) =>
+          [...(old ?? []).filter((s) => s.player_id !== row.player_id), row].sort((a, b) => a.seat_order - b.seat_order),
+        )
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'online_hands', filter: `table_id=eq.${tableId}` }, (p) => {
+        const row = p.new as OnlineHand
+        if (!row?.id) return
+        // ignore an update to an older hand arriving after a newer one
+        queryClient.setQueryData(['online', tableId, 'hand'], (old: OnlineHand | null | undefined) =>
+          old && old.hand_no > row.hand_no ? old : row,
+        )
+      })
+      // after (re)connecting, catch up on anything missed while away
+      .subscribe((status) => status === 'SUBSCRIBED' && refetchAll())
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [tableId, queryClient])
+
+  return { table, seats, hand }
+}
+
+/** My two cards for a hand (null if I'm not in it) */
+export function useMyCards(handId: string | undefined, inHand: boolean) {
+  return useQuery({
+    queryKey: ['online', 'cards', handId],
+    enabled: !!handId && inHand,
+    queryFn: async () => (must(await supabase.rpc('my_hole_cards', { hand_id: handId! })) as string[] | null) ?? null,
+    staleTime: Infinity,
+  })
+}
+
+// ---------------------------------------------------------------- time
+
+/**
+ * Says "still here" every 10s and works out how far this device's clock is from the server's.
+ * Returns a function giving the server's time now, in ms.
+ */
+export function useServerClock(tableId: string) {
+  const offset = useRef(0)
+  useEffect(() => {
+    let stopped = false
+    const beat = async () => {
+      const sent = Date.now()
+      const { data } = await supabase.rpc('poker_heartbeat', { table_id: tableId })
+      const received = Date.now()
+      if (!stopped && typeof data === 'string') offset.current = Date.parse(data) - (sent + received) / 2
+    }
+    beat()
+    const id = setInterval(beat, HEARTBEAT_MS)
+    // a laptop waking from sleep: say hello straight away
+    const onVisible = () => document.visibilityState === 'visible' && beat()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      stopped = true
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [tableId])
+  return useCallback(() => Date.now() + offset.current, [])
+}
+
+/** Re-renders every `ms` while `active`, for countdowns */
+export function useNow(serverNow: () => number, ms = 250, active = true) {
+  const [now, setNow] = useState(serverNow)
+  useEffect(() => {
+    if (!active) return
+    const id = setInterval(() => setNow(serverNow()), ms)
+    return () => clearInterval(id)
+  }, [serverNow, ms, active])
+  return now
+}
+
+/**
+ * Nobody runs a server clock, so when a deadline passes (turn clock, next hand) the phones ask the
+ * server to "tick". It checks the time itself, so an early or duplicate tick does nothing.
+ */
+export function useTicker(tableId: string, deadline: string | null, serverNow: () => number) {
+  useEffect(() => {
+    if (!deadline) return
+    let timer: ReturnType<typeof setTimeout>
+    let stopped = false
+    const due = Date.parse(deadline)
+    const fire = async () => {
+      if (stopped) return
+      await pokerCommand({ type: 'tick', tableId }).catch(() => {})
+      // still the same deadline a moment later? (clock skew, or the update was missed) Try again
+      timer = setTimeout(fire, 2000)
+    }
+    // spread phones out a little so they don't all tick at once
+    timer = setTimeout(fire, Math.max(0, due - serverNow()) + 150 + Math.random() * 350)
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [tableId, deadline, serverNow])
+}

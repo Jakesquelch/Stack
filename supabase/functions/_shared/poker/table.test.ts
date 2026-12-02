@@ -5,6 +5,8 @@ import {
   type Command,
   type Context,
   NEXT_HAND_DELAY_MS,
+  RUNOUT_STREET_MS,
+  SHOWDOWN_EXTRA_MS,
   newTable,
   nextDeadline,
   publicHand,
@@ -150,6 +152,16 @@ describe('hand after hand', () => {
     t.tick(1)
     expect(t.table.hand!.finished).toBe(false)
     expect(t.table.buttonPlayer).not.toBe(first)
+  })
+
+  it('waits longer after a showdown, and longer still for each street of an all-in run-out', () => {
+    const t = setup()
+    t.sit('a', 'b')
+    // heads-up all-in preflop: the whole board is run out
+    t.act('a', { type: 'bet', to: 2000 })
+    t.act('b', { type: 'call' })
+    expect(t.table.hand!.finished).toBe(true)
+    expect(t.table.nextHandAt).toBe(t.clock.now + NEXT_HAND_DELAY_MS + SHOWDOWN_EXTRA_MS + 3 * RUNOUT_STREET_MS)
   })
 
   it('rejects an action made against an old view of the table', () => {

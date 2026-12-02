@@ -1,0 +1,194 @@
+// /online/demo (dev only): the real table, played in your browser against bots, with no server.
+// Runs the same rules as the poker Edge Function (table.ts), so it's for getting the look and feel
+// right without needing other people or a deployed function.
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router'
+import { legalActions, PokerError } from '../../supabase/functions/_shared/poker/engine.ts'
+import { tableRow, seatRow } from '../../supabase/functions/_shared/poker/store.ts'
+import {
+  apply,
+  type Command,
+  type Context,
+  newTable,
+  nextDeadline,
+  publicHand,
+  STANDARD_SETTINGS,
+  type Table,
+  TableError,
+} from '../../supabase/functions/_shared/poker/table.ts'
+import { TableView } from '../components/online/TableView'
+import { usePlayerNames } from '../lib/api'
+import { PokerCommandError } from '../lib/online'
+
+const BOTS = [
+  { id: 'demo-alice', name: 'Alice' },
+  { id: 'demo-bo', name: 'Bo' },
+  { id: 'demo-cy', name: 'Cy' },
+]
+type Style = 'normal' | 'loose' | 'shove'
+
+const ctx = (): Context => ({
+  now: Date.now(),
+  lastSeen: new Proxy({}, { get: () => Date.now() }),
+  newId: () => crypto.randomUUID(),
+})
+
+function freshTable(me: string, bots: number): Table {
+  let t = newTable('demo', me, { mode: 'casual', ...STANDARD_SETTINGS })
+  // hold the first deal back a moment, so everyone is seated and you see it dealt
+  t.nextHandAt = Date.now() + 800
+  t = apply(t, me, { type: 'sit', buyIn: 2000 }, ctx())
+  for (const bot of BOTS.slice(0, bots)) t = apply(t, bot.id, { type: 'sit', buyIn: 2000 }, ctx())
+  return t
+}
+
+/** A bot's move: mostly sensible, sometimes not */
+function botMove(t: Table, style: Style): Command | null {
+  const h = t.hand
+  if (!h || h.finished) return null
+  const legal = legalActions(h.engine)
+  if (!legal) return null
+  const r = Math.random()
+  const base = { type: 'act' as const, handNo: h.handNo, seq: h.engine.log.length }
+  const pot = h.engine.players.reduce((sum, p) => sum + p.totalBet, 0)
+  const sized = (fraction: number) =>
+    Math.min(legal.maxBetTo, Math.max(legal.minBetTo, Math.round((h.engine.currentBet + fraction * (pot + legal.toCall)) / 10) * 10))
+  if (style === 'shove' && legal.canBet && r < 0.5) return { ...base, action: { type: 'bet', to: legal.maxBetTo } }
+  if (legal.canCheck) {
+    if (legal.canBet && r < (style === 'loose' ? 0.45 : 0.25)) return { ...base, action: { type: 'bet', to: sized(0.5 + Math.random() * 0.5) } }
+    return { ...base, action: { type: 'check' } }
+  }
+  if (r < (style === 'loose' ? 0.1 : 0.25)) return { ...base, action: { type: 'fold' } }
+  if (legal.canBet && r > (style === 'loose' ? 0.75 : 0.88)) return { ...base, action: { type: 'bet', to: sized(0.75) } }
+  return { ...base, action: { type: 'call' } }
+}
+
+export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
+  const navigate = useNavigate()
+  const [botCount, setBotCount] = useState(3)
+  const [style, setStyle] = useState<Style>('normal')
+  const [latency, setLatency] = useState(150)
+  const [table, setTable] = useState(() => freshTable(myPlayerId, 3))
+  const [game, setGame] = useState(0)
+  const latest = useRef(table)
+  useEffect(() => {
+    latest.current = table
+  }, [table])
+
+  const step = (player: string, command: Command) => {
+    try {
+      const next = apply(latest.current, player, command, ctx())
+      latest.current = next
+      setTable(next)
+    } catch (e) {
+      if (player === myPlayerId) throw e
+    }
+  }
+
+  // timers: the turn clock and the pause between hands
+  const deadline = nextDeadline(table)
+  useEffect(() => {
+    if (deadline === null) return
+    const id = setTimeout(() => step('dealer', { type: 'tick' }), Math.max(0, deadline - Date.now()) + 50)
+    return () => clearTimeout(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deadline])
+
+  // bots: think for a moment, then act; top up when they go bust
+  useEffect(() => {
+    const h = table.hand
+    for (const bot of BOTS) {
+      const seat = table.seats.find((s) => s.playerId === bot.id && s.status !== 'left')
+      if (seat && seat.stack === 0 && seat.pendingTopUp === 0 && !(h && !h.finished && h.engine.players.some((p) => p.id === bot.id))) {
+        const id = setTimeout(() => step(bot.id, { type: 'top_up', amount: 2000 }), 1500)
+        return () => clearTimeout(id)
+      }
+    }
+    if (!h || h.finished || h.engine.toAct === null) return
+    const actor = h.engine.players[h.engine.toAct].id
+    if (!BOTS.some((b) => b.id === actor)) return
+    const id = setTimeout(
+      () => {
+        const move = botMove(latest.current, style)
+        if (move) step(actor, move)
+      },
+      900 + Math.random() * 1400,
+    )
+    return () => clearTimeout(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [table, style])
+
+  const names = usePlayerNames([myPlayerId])
+  const nameOf = (id: string) => BOTS.find((b) => b.id === id)?.name ?? names(id)
+  const hand = useMemo(() => (table.hand ? publicHand(table.hand) : null), [table.hand])
+  const myCards = table.hand?.engine.players.find((p) => p.id === myPlayerId)?.hole ?? null
+
+  const reset = (bots = botCount) => {
+    const t = freshTable(myPlayerId, bots)
+    latest.current = t
+    setTable(t)
+    setGame((g) => g + 1)
+  }
+
+  return (
+    <TableView
+      key={game}
+      table={tableRow(table)}
+      seats={table.seats.map(seatRow)}
+      hand={hand}
+      myPlayerId={myPlayerId}
+      myCards={myCards}
+      nameOf={nameOf}
+      serverNow={Date.now}
+      send={async (body) => {
+        await new Promise((r) => setTimeout(r, latency))
+        try {
+          step(myPlayerId, body as Command)
+        } catch (e) {
+          if (e instanceof TableError || e instanceof PokerError) throw new PokerCommandError(e.code, e.message)
+          throw e
+        }
+      }}
+      onBack={() => navigate('/online')}
+      extra={
+        <div className="absolute top-[64px] right-3 z-[12] flex w-[180px] flex-col gap-2 rounded-xl border border-[#3a3c40] bg-[#141516]/90 p-3 text-[13px]">
+          <div className="font-bold text-[#f6d27a]">Demo table</div>
+          <label className="flex flex-col gap-1">
+            Bots play
+            <select className="rounded bg-[#26272a] px-2 py-1" value={style} onChange={(e) => setStyle(e.target.value as Style)}>
+              <option value="normal">Normally</option>
+              <option value="loose">Loose (more betting)</option>
+              <option value="shove">All-in a lot</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            Server delay
+            <select className="rounded bg-[#26272a] px-2 py-1" value={latency} onChange={(e) => setLatency(Number(e.target.value))}>
+              <option value={0}>None</option>
+              <option value={150}>150 ms (typical)</option>
+              <option value={600}>600 ms (slow)</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            Bots
+            <select
+              className="rounded bg-[#26272a] px-2 py-1"
+              value={botCount}
+              onChange={(e) => {
+                setBotCount(Number(e.target.value))
+                reset(Number(e.target.value))
+              }}
+            >
+              <option value={1}>1 (heads-up)</option>
+              <option value={2}>2</option>
+              <option value={3}>3</option>
+            </select>
+          </label>
+          <button className="mt-1 cursor-pointer rounded bg-[#26272a] py-1.5 font-semibold" onClick={() => reset()}>
+            Start again
+          </button>
+        </div>
+      }
+    />
+  )
+}
