@@ -42,6 +42,9 @@ export const STANDARD_SETTINGS: Omit<TableSettings, 'mode'> = {
   disconnectGraceSeconds: 60,
 }
 
+/** Where the buy-in slider starts (£20 in real mode) */
+export const DEFAULT_BUY_IN = 2000
+
 /** No heartbeat for this long = disconnected */
 export const STALE_AFTER_MS = 20_000
 /** Pause after a hand ends so everyone can see the result */
@@ -110,6 +113,8 @@ export type Table = {
   /** End session was pressed during a hand: finish when it ends */
   closing: boolean
   hostPlayer: string
+  /** Real mode: the games row its buy-ins, final stacks and settle-up go to. Null in casual mode */
+  gameId: string | null
   buttonPlayer: string | null
   /** No new hand before this time (the pause after a hand) */
   nextHandAt: number | null
@@ -163,8 +168,9 @@ export class TableError extends Error {
 
 // ---------------------------------------------------------------- creating
 
-export function newTable(id: string, hostPlayer: string, settings: TableSettings): Table {
+export function newTable(id: string, hostPlayer: string, settings: TableSettings, gameId: string | null = null): Table {
   const s = settings
+  if ((s.mode === 'real') !== (gameId !== null)) throw new TableError('bad_command', 'Real-money tables (and only those) need a game')
   const ints = [s.smallBlind, s.bigBlind, s.minBuyIn, s.maxBuyIn, s.turnSeconds, s.timeBankSeconds, s.disconnectGraceSeconds]
   if (!ints.every((n) => Number.isSafeInteger(n) && n >= 0)) throw new TableError('bad_command', 'Settings must be whole numbers')
   if (s.smallBlind <= 0 || s.bigBlind < s.smallBlind) throw new TableError('bad_command', 'Bad blinds')
@@ -176,6 +182,7 @@ export function newTable(id: string, hostPlayer: string, settings: TableSettings
     status: 'open',
     closing: false,
     hostPlayer,
+    gameId,
     buttonPlayer: null,
     nextHandAt: null,
     handCount: 0,

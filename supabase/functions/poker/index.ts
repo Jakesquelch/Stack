@@ -1,7 +1,7 @@
 /**
  * The `poker` Edge Function: the only thing that changes an online table.
  *
- * POST { type: 'create', mode? }                      → opens a table (one at a time)
+ * POST { type: 'create', mode? }                      → opens a table (one at a time). Real mode starts a game too
  * POST { type: <command>, tableId, ...command fields } → see Command in _shared/poker/table.ts
  *
  * 1. Finds the caller's player from their JWT (they must be a crew member who has picked their name).
@@ -16,7 +16,9 @@
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { PokerError } from '../_shared/poker/engine.ts'
 import { fromLoaded, type Loaded, tableRow, toSave } from '../_shared/poker/store.ts'
-import { apply, type Command, newTable, nextDeadline, STANDARD_SETTINGS, TableError } from '../_shared/poker/table.ts'
+import {
+  apply, type Command, DEFAULT_BUY_IN, newTable, nextDeadline, STANDARD_SETTINGS, TableError,
+} from '../_shared/poker/table.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
 const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!
@@ -97,11 +99,12 @@ async function callerPlayer(req: Request): Promise<string> {
 
 async function create(admin: SupabaseClient, playerId: string, body: { mode?: string }) {
   const mode = body.mode ?? 'casual'
-  if (mode === 'real') throw new HttpError(400, 'real_not_ready', "Real-money tables aren't ready yet: play casual for now")
-  if (mode !== 'casual') throw new HttpError(400, 'bad_request', `Unknown mode ${mode}`)
+  if (mode !== 'casual' && mode !== 'real') throw new HttpError(400, 'bad_request', `Unknown mode ${mode}`)
 
-  const table = newTable(crypto.randomUUID(), playerId, { mode, ...STANDARD_SETTINGS })
-  const { error } = await admin.from('online_tables').insert(tableRow(table))
+  // real mode: buy-ins, final stacks and settle-up go to a games row of its own
+  const gameId = mode === 'real' ? crypto.randomUUID() : null
+  const table = newTable(crypto.randomUUID(), playerId, { mode, ...STANDARD_SETTINGS }, gameId)
+  const { error } = await admin.rpc('poker_create', { p_table: tableRow(table), p_default_buy_in: DEFAULT_BUY_IN })
   if (error?.code === '23505') throw new HttpError(409, 'table_open', "There's already a table open")
   if (error) throw error
   return { ok: true, tableId: table.id, serverNow: new Date().toISOString() }

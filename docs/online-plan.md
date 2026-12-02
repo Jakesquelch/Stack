@@ -286,7 +286,7 @@ How it's built, and where it differs from section 5:
 - **`online_hand_secrets.hand`** holds the whole hand (deck, hole cards, clock) as one JSON value instead of `deck` + `hole_cards`.
 - **Seats are kept after leaving** (status `left`) with `bought_in` / `cashed_out`, which gives the casual results list and maps onto buy-ins / final stacks for real mode.
 - **Nobody in a hand is cashed out until it ends**, even after folding: an uncalled bet can still come back to them (found by the random-session test).
-- **Real mode is refused** by the function until Phase O3.
+- **Real mode was refused** by the function until Phase O3.
 
 ### Phase O2 — Casual mode table (laptop)
 - [x] Lobby + Create table, buy-in slider + typed amount, laptop table screen, action bar with raise slider, keyboard shortcuts, Realtime updates
@@ -309,13 +309,24 @@ The first play-test felt laggy, hard to follow and lifeless: the table showed th
 - [x] Real card and chip recordings (Kenney "Casino Audio", CC0, in `public/sounds`): bets/calls/raises, folds, checks, the sweep into the pot, your win, 10s left, button presses. Dealing, board cards and your turn are silent (tried and disliked)
 - [x] Demo table at `/online/demo` (dev only): the real rules in the browser against bots, with no server, for tuning the feel
 - [x] Played on the demo table and tuned (3rd Dec)
-- [ ] Deploy the updated `poker` function (the longer pauses) and play-test with the crew
+- [x] Deployed the updated `poker` function (the longer pauses) (2nd Dec)
+- [ ] Play-test with the crew
 
 How: `src/lib/tableStory.ts` turns each hand into beats (deal, each action, sweep, board, showdown, payout) and rebuilds the table after any number of them; `useStory` plays them with a pause after each (`beatDuration`). The story only grows, so live updates carry on from wherever the table had got to. Animations use Motion.
 
 ### Phase O3 — Real money
-- [ ] `games.kind`, link to `games` / `buy_ins` / `finish_game`, settle screen at End session, History shows online sessions with an "Online" label
-- [ ] In person / Online switch on the Leaderboard tab: all-time, monthly, badges and awards for online games
+- [x] `games.kind`, link to `games` / `buy_ins` / `finish_game`, settle screen at End session, History shows online sessions with an "Online" label (built 2nd Dec, `20261202230000_online_real_money.sql`)
+- [x] In person / Online switch on the Leaderboard tab: all-time, monthly, badges and awards for online games
+- [ ] Push the migration to dev, deploy `poker`, regenerate types, rerun the privacy check, and play a real-mode session end to end
+- [ ] Decide on the legal question in §9 before playing for real money
+
+How it's built:
+- **Creating a real table** goes through `poker_create`, which inserts the `games` row (`kind = 'online'`, £20 default buy-in) and the table in one transaction.
+- **Money is written as it happens**, inside `poker_save`'s transaction: `toSave()` in `store.ts` adds `p_money` for real tables. Any rise in a seat's `bought_in` (sitting down, re-sitting, topping up) is a `buy_ins` row recorded by that player; a seat that's `left` sets `final_stack_pence` to what it cashed out (null while seated).
+- **End session** works out the transfers with the same `settle()` as game night (moved to `supabase/functions/_shared/settle.ts`) and calls `finish_game` in the same save. If it ever refused, nothing is saved and the table stays open.
+- The end-of-session results link to the game's page (`/history/:id`) for **Who pays whom** and **Copy**.
+- The lobby asks **Real money / Casual** (real is the default).
+- **Leaderboard:** the In person / Online switch only appears once an online game has finished, so it adds no clutter until then. Online all-time standings are worked out in the app with `standings()` (in person still uses the `leaderboard` view), and use the same regulars list.
 
 ### Phase O4 — Phone layout + polish
 - [ ] Portrait phone layout for the table

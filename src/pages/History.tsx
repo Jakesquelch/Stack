@@ -20,9 +20,12 @@ export function History() {
             <li key={g.id}>
               <Link to={`/history/${g.id}`} className="flex items-center gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1">
-                  <div className="font-semibold">{formatDate(g.finishedAt)}</div>
+                  <div className="flex items-center gap-2 font-semibold">
+                    {formatDate(g.finishedAt)}
+                    {g.online && <OnlineLabel />}
+                  </div>
                   <div className="text-sm text-slate-400 tabular-nums">
-                    {g.players} players · {formatPence(g.defaultBuyIn)} buy-in
+                    {g.players} players{g.online ? '' : ` · ${formatPence(g.defaultBuyIn)} buy-in`}
                   </div>
                 </div>
                 <div className="text-right tabular-nums">
@@ -38,5 +41,12 @@ export function History() {
         </ul>
       )}
     </div>
+  )
+}
+
+/** Marks a game played at the online table */
+export function OnlineLabel() {
+  return (
+    <span className="rounded-md bg-sky-500/15 px-1.5 py-0.5 text-xs font-semibold text-sky-300">Online</span>
   )
 }

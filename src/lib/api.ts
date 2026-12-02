@@ -118,7 +118,7 @@ export function useGame(id: string) {
       const [game, buyIns, settlements] = await Promise.all([
         supabase
           .from('games')
-          .select('id, status, default_buy_in_pence, started_at, finished_at, game_players(player_id, final_stack_pence)')
+          .select('id, kind, status, default_buy_in_pence, started_at, finished_at, game_players(player_id, final_stack_pence)')
           .eq('id', id)
           .single()
           .then(must),
@@ -153,12 +153,13 @@ export function useHistory() {
       const games = must(
         await supabase
           .from('games')
-          .select('id, default_buy_in_pence, finished_at, game_players(final_stack_pence)')
+          .select('id, kind, default_buy_in_pence, finished_at, game_players(final_stack_pence)')
           .eq('status', 'finished')
           .order('finished_at', { ascending: false }),
       )
       return games.map((g) => ({
         id: g.id,
+        online: g.kind === 'online',
         finishedAt: g.finished_at!,
         defaultBuyIn: g.default_buy_in_pence,
         players: g.game_players.length,
@@ -168,10 +169,15 @@ export function useHistory() {
   })
 }
 
-/** Every finished game with who played, plus every buy-in. The awards and the monthly tab are worked out from these. */
-export function useResults() {
+export type GameKind = 'in_person' | 'online'
+
+/**
+ * Every finished game of one kind with who played, plus every buy-in. The awards, the monthly tab and the
+ * online leaderboard are worked out from these. In-person and online results never mix.
+ */
+export function useResults(kind: GameKind) {
   return useQuery({
-    queryKey: ['results'],
+    queryKey: ['results', kind],
     queryFn: async () => {
       // both at once so the leaderboard doesn't wait on a second round trip
       const [games, buyIns] = await Promise.all([
@@ -179,11 +185,11 @@ export function useResults() {
           .from('games')
           .select('id, started_at, finished_at, game_players(player_id, final_stack_pence, players(name))')
           .eq('status', 'finished')
-          .eq('kind', 'in_person') // online games get their own leaderboard
+          .eq('kind', kind)
           .then(must),
         supabase.from('buy_ins').select('game_id, player_id, amount_pence').then(must),
       ])
-      // buyIns also has the live game's, which awards() and standings() ignore
+      // buyIns also has the other kind's and the live games', which awards() and standings() ignore
       const results: ResultGame[] = games.map((g) => ({
         id: g.id,
         started_at: g.started_at,

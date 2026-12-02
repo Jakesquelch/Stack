@@ -57,7 +57,7 @@ await outsider.auth.signInAnonymously() // signed in, but never entered the pass
 
 console.log('Opening a casual table and sitting A and B down')
 const { tableId } = await poker(a.db, { type: 'create', mode: 'casual' })
-check((await poker(a.db, { type: 'create', mode: 'real' }).catch((e) => String(e))).includes('real_not_ready'), 'real mode is refused for now')
+check((await poker(a.db, { type: 'create', mode: 'real' }).catch((e) => String(e))).includes('table_open'), 'only one table at a time')
 
 // A watches Realtime from before the hand is dealt
 const seen: string[] = []
@@ -92,11 +92,12 @@ await new Promise((r) => setTimeout(r, 3000))
 const leaksB = (text: string) => cardsB!.some((c) => text.includes(`"${c}"`))
 
 console.log("Routes from A to B's cards")
+// only this table: hands from earlier sessions hold cards shown at showdown, which can match B's by chance
 const routes: [string, PromiseLike<{ data: unknown; error: unknown }>][] = [
-  ['online_hands', a.db.from('online_hands').select('*')],
-  ['online_actions', a.db.from('online_actions').select('*')],
-  ['online_seats', a.db.from('online_seats').select('*')],
-  ['online_tables', a.db.from('online_tables').select('*')],
+  ['online_hands', a.db.from('online_hands').select('*').eq('table_id', tableId)],
+  ['online_actions', a.db.from('online_actions').select('*').eq('hand_id', handId)],
+  ['online_seats', a.db.from('online_seats').select('*').eq('table_id', tableId)],
+  ['online_tables', a.db.from('online_tables').select('*').eq('id', tableId)],
 ]
 for (const [name, query] of routes) {
   const { data, error } = await query
@@ -110,6 +111,8 @@ const load = await a.db.rpc('poker_load', { p_table_id: tableId })
 check(!!load.error, 'poker_load: refused')
 const save = await a.db.rpc('poker_save', { p_table: {}, p_version: 0, p_seats: [], p_hands: [], p_actions: [], p_touch: null })
 check(!!save.error, 'poker_save: refused')
+const created = await a.db.rpc('poker_create', { p_table: {}, p_default_buy_in: 2000 })
+check(!!created.error, 'poker_create: refused')
 const other = await a.db.rpc('my_hole_cards', { hand_id: crypto.randomUUID() })
 check(!other.error && (other.data === null || (other.data as string[]).length === 0), 'my_hole_cards with another hand id: nothing')
 check(seen.length > 0, `Realtime: A received ${seen.length} updates`)

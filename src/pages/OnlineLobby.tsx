@@ -1,9 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { STANDARD_SETTINGS } from '../../supabase/functions/_shared/poker/table.ts'
 import { usePlayerNames } from '../lib/api'
 import { chipFormatter, pokerCommand, stakes, useOpenTable } from '../lib/online'
 import { must, supabase } from '../lib/supabase'
+
+const MODES = [
+  { id: 'real', label: 'Real money' },
+  { id: 'casual', label: 'Casual' },
+] as const
 
 /** /online: join the open table, or open one */
 export function OnlineLobby() {
@@ -20,15 +26,16 @@ export function OnlineLobby() {
   })
   const nameOf = usePlayerNames([table?.host_player ?? null, ...(seats.data ?? []).map((s) => s.player_id)])
 
+  const [mode, setMode] = useState<'real' | 'casual'>('real')
   const create = useMutation({
-    mutationFn: () => pokerCommand<{ tableId: string }>({ type: 'create', mode: 'casual' }),
+    mutationFn: () => pokerCommand<{ tableId: string }>({ type: 'create', mode }),
     onSuccess: () => navigate('/online/table'),
     // if someone else just opened one, this shows it
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['online', 'open'] }),
   })
 
-  const standard = { mode: 'casual', small_blind: STANDARD_SETTINGS.smallBlind, big_blind: STANDARD_SETTINGS.bigBlind }
-  const chips = chipFormatter('casual')
+  const standard = { mode, small_blind: STANDARD_SETTINGS.smallBlind, big_blind: STANDARD_SETTINGS.bigBlind }
+  const chips = chipFormatter(mode)
 
   return (
     <div className="flex flex-col gap-6">
@@ -66,9 +73,25 @@ export function OnlineLobby() {
             <h2 className="text-lg font-semibold">No table open</h2>
             <p className="text-slate-400">Open one and everyone in the crew can join from their own laptop or phone.</p>
           </div>
+          <div role="radiogroup" aria-label="Mode" className="grid grid-cols-2 gap-1 rounded-2xl bg-slate-900 p-1">
+            {MODES.map((m) => (
+              <button
+                key={m.id}
+                role="radio"
+                aria-checked={mode === m.id}
+                className={`min-h-10 rounded-xl font-semibold transition ${mode === m.id ? 'bg-slate-700 text-slate-100' : 'text-slate-400'}`}
+                onClick={() => setMode(m.id)}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <p className="-mt-2 text-sm text-slate-400">
+            {mode === 'real'
+              ? 'Chips are pence. Settle up at the end like game night, and it counts on the online leaderboard.'
+              : 'Play chips. Nothing owed and nothing saved.'}
+          </p>
           <dl className="grid grid-cols-2 gap-y-1 text-sm">
-            <dt className="text-slate-400">Mode</dt>
-            <dd>Casual (play chips, nothing owed)</dd>
             <dt className="text-slate-400">Blinds</dt>
             <dd>{stakes(standard)}</dd>
             <dt className="text-slate-400">Buy-in</dt>
@@ -83,7 +106,6 @@ export function OnlineLobby() {
           <button className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>
             {create.isPending ? 'Opening…' : 'Create table'}
           </button>
-          <p className="text-xs text-slate-500">Real-money tables come later.</p>
           {import.meta.env.DEV && (
             <Link to="/online/demo" className="text-xs text-slate-400 underline">
               Try the demo table (dev only)

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router'
 import { playerTotals, useGame, usePlayerNames } from '../lib/api'
 import { formatDate } from '../lib/game'
 import { formatNet, formatPence } from '../lib/money'
+import { OnlineLabel } from './History'
 
 /** A finished game: everyone's result and who pays whom. Also where Settle lands. */
 export function GameDetail() {
@@ -16,13 +17,14 @@ export function GameDetail() {
 
   const { game: g, buyIns, settlements } = game.data
   const date = formatDate(g.finished_at ?? g.started_at)
+  const online = g.kind === 'online'
   const rows = playerTotals(g.game_players, buyIns).sort((a, b) => (b.net ?? 0) - (a.net ?? 0))
   const transferLines = settlements.map(
     (s) => `${nameOf(s.from_player)} → ${nameOf(s.to_player)} ${formatPence(s.amount_pence)}`,
   )
 
   const copy = async () => {
-    const text = [`Poker · ${date}`, ...(transferLines.length ? transferLines : ['Everyone broke even'])].join('\n')
+    const text = [`${online ? 'Online poker' : 'Poker'} · ${date}`, ...(transferLines.length ? transferLines : ['Everyone broke even'])].join('\n')
     await navigator.clipboard.writeText(text)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
@@ -34,9 +36,12 @@ export function GameDetail() {
         <Link to="/history" className="text-sm text-slate-400">
           ← History
         </Link>
-        <h1 className="text-2xl font-bold">{date}</h1>
+        <h1 className="flex items-center gap-2 text-2xl font-bold">
+          {date}
+          {online && <OnlineLabel />}
+        </h1>
         <p className="text-sm text-slate-400">
-          {formatPence(g.default_buy_in_pence)} buy-in
+          {online ? 'Played at the online table' : `${formatPence(g.default_buy_in_pence)} buy-in`}
           {g.status !== 'finished' && ` · ${g.status}`}
         </p>
       </header>

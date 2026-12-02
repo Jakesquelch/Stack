@@ -90,3 +90,85 @@ describe('saving', () => {
     expect(save.p_table.next_hand_at).toBe(new Date(NOW + 5000).toISOString())
   })
 })
+
+describe('real money', () => {
+  const real = () => newTable('t1', 'a', { mode: 'real', ...STANDARD_SETTINGS }, 'g1')
+
+  it('casual tables never touch the game-night tables', () => {
+    expect(toSave(newTable('t1', 'a', { mode: 'casual', ...STANDARD_SETTINGS }), twoSeated(), 0, 'b')!.p_money).toBeNull()
+  })
+
+  it('a table needs a game in real mode and none in casual mode', () => {
+    expect(() => newTable('t1', 'a', { mode: 'real', ...STANDARD_SETTINGS })).toThrow()
+    expect(() => newTable('t1', 'a', { mode: 'casual', ...STANDARD_SETTINGS }, 'g1')).toThrow()
+  })
+
+  it('sitting down is a buy-in, and a top-up is another', () => {
+    const t0 = real()
+    const t1 = run(t0, 'a', { type: 'sit', buyIn: 2000 })
+    expect(toSave(t0, t1, 0, 'a')!.p_money).toEqual({
+      game_id: 'g1',
+      players: [{ player_id: 'a', final_stack: null }],
+      buy_ins: [{ player_id: 'a', amount: 2000 }],
+      transfers: null,
+    })
+    // a top-up while out of a hand (a is alone, so nothing is dealt)
+    const t2 = run(t1, 'a', { type: 'top_up', amount: 500 })
+    expect(toSave(t1, t2, 1, 'a')!.p_money!.buy_ins).toEqual([{ player_id: 'a', amount: 500 }])
+  })
+
+  it('playing a hand adds no buy-ins', () => {
+    let t = real()
+    t = run(t, 'a', { type: 'sit', buyIn: 2000 })
+    const dealt = run(t, 'b', { type: 'sit', buyIn: 3000 })
+    const h = dealt.hand!
+    const called = run(dealt, 'a', { type: 'act', action: { type: 'call' }, handNo: h.handNo, seq: h.engine.log.length })
+    const m = toSave(dealt, called, 2, 'a')!.p_money!
+    expect(m.buy_ins).toEqual([])
+    expect(m.transfers).toBeNull()
+  })
+
+  it('ending the session cashes everyone out and settles who pays whom', () => {
+    let t = real()
+    t = run(t, 'a', { type: 'sit', buyIn: 2000 })
+    t = run(t, 'b', { type: 'sit', buyIn: 2000 })
+    // a folds the small blind: b wins 10
+    const h = t.hand!
+    t = run(t, 'a', { type: 'act', action: { type: 'fold' }, handNo: h.handNo, seq: h.engine.log.length })
+    const ended = run(t, 'a', { type: 'end_session' })
+    const m = toSave(t, ended, 4, 'a')!.p_money!
+    expect(ended.status).toBe('finished')
+    expect(m.players).toEqual([
+      { player_id: 'a', final_stack: 1990 },
+      { player_id: 'b', final_stack: 2010 },
+    ])
+    expect(m.transfers).toEqual([{ from: 'a', to: 'b', amount: 10 }])
+  })
+
+  it('someone who left earlier still counts in the settle-up', () => {
+    let t = real()
+    t = run(t, 'a', { type: 'sit', buyIn: 2000 })
+    t = run(t, 'b', { type: 'sit', buyIn: 2000 })
+    t = run(t, 'c', { type: 'sit', buyIn: 1500 })
+    const h = t.hand!
+    // everyone but one folds
+    while (t.hand && !t.hand.finished) {
+      const e = t.hand.engine
+      t = run(t, e.players[e.toAct!].id, { type: 'act', action: { type: 'fold' }, handNo: h.handNo, seq: e.log.length })
+    }
+    const before = t
+    t = run(t, 'c', { type: 'leave' })
+    const left = toSave(before, t, 5, 'c')!.p_money!
+    const c = t.seats.find((s) => s.playerId === 'c')!
+    expect(left.players).toEqual([{ player_id: 'c', final_stack: c.cashedOut }])
+
+    const ended = run(t, 'a', { type: 'end_session' })
+    const m = toSave(t, ended, 6, 'a')!.p_money!
+    const paid = new Map<string, number>()
+    for (const x of m.transfers!) {
+      paid.set(x.from, (paid.get(x.from) ?? 0) - x.amount)
+      paid.set(x.to, (paid.get(x.to) ?? 0) + x.amount)
+    }
+    for (const s of ended.seats) expect(paid.get(s.playerId) ?? 0).toBe(s.cashedOut - s.boughtIn)
+  })
+})

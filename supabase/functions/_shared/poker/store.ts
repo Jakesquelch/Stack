@@ -5,7 +5,11 @@
  * Loading: `poker_load()` returns everything in one snapshot (see the online poker migration).
  * Saving: `poker_save()` writes only what changed, in one transaction, and only if the table's
  * version is still the one we loaded (so two simultaneous requests can't both apply).
+ *
+ * Real mode also writes to the game-night tables in the same transaction: each buy-in or top-up is a
+ * `buy_ins` row, leaving sets `game_players.final_stack_pence`, and ending the session settles the game.
  */
+import { settle, type Transfer } from '../settle.ts'
 import { publicHand, type Seat, type Table, type TableHand } from './table.ts'
 
 export type TableRow = {
@@ -21,6 +25,7 @@ export type TableRow = {
   status: 'open' | 'finished'
   closing: boolean
   host_player: string
+  game_id: string | null
   button_player: string | null
   next_hand_at: string | null
   hand_count: number
@@ -75,6 +80,17 @@ export type ActionRow = {
   amount: number
 }
 
+/** Real mode: what to write to games / game_players / buy_ins (and settlements when the session ends) */
+export type Money = {
+  game_id: string
+  /** Everyone whose seat changed. final_stack is what they've cashed out once they've left, else null */
+  players: { player_id: string; final_stack: number | null }[]
+  /** New money put on the table: a first buy-in, a re-sit or a top-up */
+  buy_ins: { player_id: string; amount: number }[]
+  /** Who pays whom: only on the save that ends the session */
+  transfers: Transfer[] | null
+}
+
 /** The arguments for poker_save */
 export type Save = {
   p_table: Pick<TableRow, 'id' | 'status' | 'closing' | 'button_player' | 'next_hand_at' | 'hand_count'>
@@ -83,6 +99,7 @@ export type Save = {
   p_hands: HandRow[]
   p_actions: ActionRow[]
   p_touch: string | null
+  p_money: Money | null
 }
 
 const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString())
@@ -105,6 +122,7 @@ export function fromLoaded(l: Loaded): { table: Table; version: number; lastSeen
     status: r.status,
     closing: r.closing,
     hostPlayer: r.host_player,
+    gameId: r.game_id,
     buttonPlayer: r.button_player,
     nextHandAt: ms(r.next_hand_at),
     handCount: r.hand_count,
@@ -130,6 +148,7 @@ export function tableRow(t: Table, version = 0): TableRow {
     status: t.status,
     closing: t.closing,
     host_player: t.hostPlayer,
+    game_id: t.gameId,
     button_player: t.buttonPlayer,
     next_hand_at: iso(t.nextHandAt),
     hand_count: t.handCount,
@@ -231,5 +250,31 @@ export function toSave(before: Table, after: Table, version: number, touch: stri
   const tableChanged = (Object.keys(tableFields) as (keyof typeof tableFields)[]).some((k) => before_[k] !== tableFields[k])
   if (!tableChanged && seats.length === 0 && hands.length === 0) return null
 
-  return { p_table: tableFields, p_version: version, p_seats: seats, p_hands: hands, p_actions: actions, p_touch: touch }
+  return {
+    p_table: tableFields,
+    p_version: version,
+    p_seats: seats,
+    p_hands: hands,
+    p_actions: actions,
+    p_touch: touch,
+    p_money: money(before, after, oldSeats),
+  }
+}
+
+/** Real mode's buy-ins, final stacks and settle-up for this save. Null in casual mode or if no money moved */
+function money(before: Table, after: Table, oldSeats: Map<string, Seat>): Money | null {
+  if (!after.gameId) return null
+  const changed = after.seats.filter((s) => !same(oldSeats.get(s.playerId), s))
+  const buyIns = changed
+    .map((s) => ({ player_id: s.playerId, amount: s.boughtIn - (oldSeats.get(s.playerId)?.boughtIn ?? 0) }))
+    .filter((b) => b.amount > 0)
+  const ended = before.status === 'open' && after.status === 'finished'
+  if (!changed.length && !ended) return null
+  return {
+    game_id: after.gameId,
+    players: changed.map((s) => ({ player_id: s.playerId, final_stack: s.status === 'left' ? s.cashedOut : null })),
+    buy_ins: buyIns,
+    // chips are conserved, so the nets always sum to zero (settle throws if they somehow don't)
+    transfers: ended ? settle(after.seats.map((s) => ({ playerId: s.playerId, net: s.cashedOut - s.boughtIn }))) : null,
+  }
 }

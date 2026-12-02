@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import { useLeaderboard, useResults } from '../lib/api'
+import { type GameKind, useLeaderboard, useRegulars, useResults } from '../lib/api'
 import { awards, type Awards as AwardsData, type GameBuyIn } from '../lib/awards'
 import { formatNet, formatPence } from '../lib/money'
 import { addMonths, formatMonth, monthOf, standings, type ResultGame, type Standing } from '../lib/monthly'
@@ -14,15 +14,39 @@ const TABS = [
 ] as const
 type Tab = (typeof TABS)[number]['id']
 
-/** All-time or one month's profit/loss, with a few awards on top. Tap a row for buy-ins, rebuys and total bought in. */
-export function Leaderboard({ myPlayerId, isAdmin }: { myPlayerId: string; isAdmin: boolean }) {
-  // fetched side by side, and the page waits for both so it appears all at once
-  const leaderboard = useLeaderboard()
-  const results = useResults()
-  const [tab, setTab] = useState<Tab>('allTime')
-  // results only add awards to the all-time tab: if they fail, still show the leaderboard
-  const loading = leaderboard.isPending || results.isPending
+const KINDS = [
+  { id: 'in_person', label: 'In person' },
+  { id: 'online', label: 'Online' },
+] as const
 
+/**
+ * All-time or one month's profit/loss, with a few awards on top. Tap a row for buy-ins, rebuys and total bought in.
+ * Online games have their own leaderboard behind an In person / Online switch, which appears once there are any.
+ */
+export function Leaderboard({ myPlayerId, isAdmin }: { myPlayerId: string; isAdmin: boolean }) {
+  // fetched side by side, and the page waits for them all so it appears all at once
+  const leaderboard = useLeaderboard()
+  const inPerson = useResults('in_person')
+  const online = useResults('online')
+  const regulars = useRegulars()
+  const [kind, setKind] = useState<GameKind>('in_person')
+  const [tab, setTab] = useState<Tab>('allTime')
+  const loading = leaderboard.isPending || inPerson.isPending || online.isPending || regulars.isPending
+
+  const hasOnline = !!online.data?.games.length
+  const shown: GameKind = hasOnline ? kind : 'in_person'
+  const results = shown === 'online' ? online : inPerson
+
+  // in person comes from the leaderboard view; online is worked out from its games, with the same regulars
+  const onlineRows = useMemo(() => {
+    if (!online.data) return undefined
+    const regular = new Set(regulars.data?.filter((p) => p.is_regular).map((p) => p.id))
+    return standings(online.data.games, online.data.buyIns).map((r) => ({ ...r, isRegular: regular.has(r.id) }))
+  }, [online.data, regulars.data])
+  const rows = shown === 'online' ? onlineRows : leaderboard.data
+  const rowsFailed = shown === 'online' ? online.isError : leaderboard.isError
+
+  // results only add awards to the all-time tab: if they fail, still show the leaderboard
   const allTimeAwards = useMemo(() => results.data && awards(results.data.games, results.data.buyIns), [results.data])
 
   return (
@@ -44,10 +68,27 @@ export function Leaderboard({ myPlayerId, isAdmin }: { myPlayerId: string; isAdm
       </header>
 
       {loading && <p className="text-slate-400">Loading…</p>}
-      {leaderboard.isError && <p className="text-rose-400">Couldn't load the leaderboard.</p>}
-      {!loading && leaderboard.data?.length === 0 && <p className="text-slate-400">No finished games yet.</p>}
 
-      {!loading && !!leaderboard.data?.length && (
+      {!loading && hasOnline && (
+        <div role="tablist" aria-label="Where the games were played" className="flex gap-2">
+          {KINDS.map((k) => (
+            <button
+              key={k.id}
+              role="tab"
+              aria-selected={shown === k.id}
+              className={`min-h-9 rounded-full border px-4 text-sm font-semibold transition ${shown === k.id ? 'border-slate-500 bg-slate-800 text-slate-100' : 'border-slate-800 text-slate-400'}`}
+              onClick={() => setKind(k.id)}
+            >
+              {k.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {!loading && rowsFailed && <p className="text-rose-400">Couldn't load the leaderboard.</p>}
+      {!loading && rows?.length === 0 && <p className="text-slate-400">No finished games yet.</p>}
+
+      {!loading && !!rows?.length && (
         <>
           <div role="tablist" aria-label="Leaderboard period" className="card grid grid-cols-2 gap-1 p-1">
             {TABS.map((t) => (
@@ -65,16 +106,14 @@ export function Leaderboard({ myPlayerId, isAdmin }: { myPlayerId: string; isAdm
 
           {tab === 'allTime' && (
             <>
-              {allTimeAwards && (
-                <Awards awards={allTimeAwards} nameOf={(id) => leaderboard.data.find((r) => r.id === id)?.name ?? '…'} />
-              )}
-              <AllTime rows={leaderboard.data} myPlayerId={myPlayerId} />
+              {allTimeAwards && <Awards awards={allTimeAwards} nameOf={(id) => rows.find((r) => r.id === id)?.name ?? '…'} />}
+              <AllTime key={shown} rows={rows} myPlayerId={myPlayerId} />
             </>
           )}
 
           {tab === 'monthly' &&
             (results.data ? (
-              <Monthly games={results.data.games} buyIns={results.data.buyIns} myPlayerId={myPlayerId} />
+              <Monthly key={shown} games={results.data.games} buyIns={results.data.buyIns} myPlayerId={myPlayerId} />
             ) : (
               <p className="text-rose-400">Couldn't load the monthly leaderboard.</p>
             ))}

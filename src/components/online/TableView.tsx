@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { LogEntry } from '../../../supabase/functions/_shared/poker/engine.ts'
+import { DEFAULT_BUY_IN } from '../../../supabase/functions/_shared/poker/table.ts'
 import { showError } from '../../lib/errors'
 import { parsePounds } from '../../lib/money'
 import { chipFormatter, type OnlineSeat, type OnlineTable, PokerCommandError, type PublicHand, stakes, useNow } from '../../lib/online'
@@ -22,7 +23,17 @@ const POT: Point = { x: 640, y: 367 }
 
 export type TableInfo = Pick<
   OnlineTable,
-  'mode' | 'small_blind' | 'big_blind' | 'min_buy_in' | 'max_buy_in' | 'turn_seconds' | 'status' | 'closing' | 'next_hand_at' | 'hand_count'
+  | 'mode'
+  | 'small_blind'
+  | 'big_blind'
+  | 'min_buy_in'
+  | 'max_buy_in'
+  | 'turn_seconds'
+  | 'status'
+  | 'closing'
+  | 'next_hand_at'
+  | 'hand_count'
+  | 'game_id'
 >
 export type SeatInfo = Pick<
   OnlineSeat,
@@ -624,7 +635,7 @@ export function TableView({
           subtitle={`${stakes(t)} · between ${chips(t.min_buy_in)} and ${chips(t.max_buy_in)}`}
           min={t.min_buy_in}
           max={t.max_buy_in}
-          start={2000}
+          start={DEFAULT_BUY_IN}
           step={100}
           chips={chips}
           parseChips={parseChips}
@@ -696,7 +707,7 @@ export function TableView({
   )
 }
 
-/** Casual mode: who's up and who's down. Nothing is saved */
+/** Who's up and who's down. Real mode goes on to the settle-up (saved to History); casual saves nothing */
 function Results({
   table,
   seats,
@@ -742,9 +753,15 @@ function Results({
               </motion.li>
             ))}
           </ol>
-          <Link to="/" className={`${GOLD_BUTTON} mt-6 flex w-full items-center justify-center`}>
-            Back to Stack
-          </Link>
+          {table.game_id ? (
+            <Link to={`/history/${table.game_id}`} className={`${GOLD_BUTTON} mt-6 flex w-full items-center justify-center`}>
+              Who pays whom
+            </Link>
+          ) : (
+            <Link to="/" className={`${GOLD_BUTTON} mt-6 flex w-full items-center justify-center`}>
+              Back to Stack
+            </Link>
+          )}
         </motion.div>
       </div>
     </Room>

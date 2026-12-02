@@ -660,12 +660,17 @@ export type Database = {
       join_crew: { Args: { passphrase: string }; Returns: boolean }
       my_hole_cards: { Args: { hand_id: string }; Returns: string[] }
       ping: { Args: Record<PropertyKey, never>; Returns: boolean }
+      poker_create: {
+        Args: { p_default_buy_in: number; p_table: Json }
+        Returns: undefined
+      }
       poker_heartbeat: { Args: { table_id: string }; Returns: string }
       poker_load: { Args: { p_table_id: string }; Returns: Json }
       poker_save: {
         Args: {
           p_actions: Json
           p_hands: Json
+          p_money?: Json
           p_seats: Json
           p_table: Json
           p_touch: string
