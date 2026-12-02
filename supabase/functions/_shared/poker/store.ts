@@ -87,8 +87,10 @@ export type Money = {
   players: { player_id: string; final_stack: number | null }[]
   /** New money put on the table: a first buy-in, a re-sit or a top-up */
   buy_ins: { player_id: string; amount: number }[]
-  /** Who pays whom: only on the save that ends the session */
+  /** Who pays whom: only on the save that ends a session where hands were played */
   transfers: Transfer[] | null
+  /** The session ended without a hand being dealt (say someone sat down alone): cancel the game, save nothing */
+  cancel: boolean
 }
 
 /** The arguments for poker_save */
@@ -270,11 +272,14 @@ function money(before: Table, after: Table, oldSeats: Map<string, Seat>): Money 
     .filter((b) => b.amount > 0)
   const ended = before.status === 'open' && after.status === 'finished'
   if (!changed.length && !ended) return null
+  // nothing was played, so there's nothing to settle or put in History
+  const cancel = ended && after.handCount === 0
   return {
     game_id: after.gameId,
     players: changed.map((s) => ({ player_id: s.playerId, final_stack: s.status === 'left' ? s.cashedOut : null })),
     buy_ins: buyIns,
     // chips are conserved, so the nets always sum to zero (settle throws if they somehow don't)
-    transfers: ended ? settle(after.seats.map((s) => ({ playerId: s.playerId, net: s.cashedOut - s.boughtIn }))) : null,
+    transfers: ended && !cancel ? settle(after.seats.map((s) => ({ playerId: s.playerId, net: s.cashedOut - s.boughtIn }))) : null,
+    cancel,
   }
 }

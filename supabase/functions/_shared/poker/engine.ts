@@ -270,8 +270,12 @@ export function legalActions(state: HandState): LegalActions | null {
   }
 }
 
-/** Raising is open to a player who hasn't acted yet this street, or who now faces at least a full raise since they did */
+/**
+ * Raising is open to a player who hasn't acted yet this street, or who now faces at least a full raise since they did.
+ * Never when everyone else still in the hand is all-in: nobody could call it, so it's call or fold.
+ */
 function mayRaise(state: HandState, p: HandPlayer): boolean {
+  if (!state.players.some((o) => o !== p && canAct(o))) return false
   return !p.acted || state.currentBet - p.lastActedBet >= state.minRaise
 }
 
@@ -319,6 +323,9 @@ export function act(previous: HandState, playerId: string, action: Action): Hand
     case 'bet': {
       const to = resolved.to
       if (!isChips(to)) throw new PokerError('bad_amount', `Bad amount: ${to}`)
+      if (!state.players.some((o) => o !== p && canAct(o))) {
+        throw new PokerError('cannot_raise', 'Everyone else is all-in: call or fold')
+      }
       if (!mayRaise(state, p)) {
         throw new PokerError('cannot_raise', "Raising isn't open to you: the all-in wasn't a full raise")
       }

@@ -319,12 +319,18 @@ How: `src/lib/tableStory.ts` turns each hand into beats (deal, each action, swee
 - [x] In person / Online switch on the Leaderboard tab: all-time, monthly, badges and awards for online games
 - [ ] Push the migration to dev, deploy `poker`, regenerate types, rerun the privacy check, and play a real-mode session end to end
 - [ ] Decide on the legal question in §9 before playing for real money
+- [ ] **Who can end a session (open, noted 2nd Dec).** Right now anyone, even a watcher, can press End session (one "End the session?" dialog). In real mode that's when everyone is settled, so a mate pressing it by accident ends the night early. Left as is for now. Options when we come back to it:
+  - Only the host (who opened the table) or the admin phone can end it, and it also ends on its own once everyone has left
+  - Host or admin only, no automatic end
+  - No End session button: it ends and settles when the last player leaves
+  - Anyone, but make it deliberate (e.g. type END to confirm)
 
 How it's built:
 - **Creating a real table** goes through `poker_create`, which inserts the `games` row (`kind = 'online'`, £20 default buy-in) and the table in one transaction.
 - **Money is written as it happens**, inside `poker_save`'s transaction: `toSave()` in `store.ts` adds `p_money` for real tables. Any rise in a seat's `bought_in` (sitting down, re-sitting, topping up) is a `buy_ins` row recorded by that player; a seat that's `left` sets `final_stack_pence` to what it cashed out (null while seated).
 - **End session** works out the transfers with the same `settle()` as game night (moved to `supabase/functions/_shared/settle.ts`) and calls `finish_game` in the same save. If it ever refused, nothing is saved and the table stays open.
 - The end-of-session results link to the game's page (`/history/:id`) for **Who pays whom** and **Copy**.
+- **A session where no hand was dealt is cancelled**, not settled (`20261202233000_online_cancel_empty_sessions.sql`): someone sitting down alone and pressing End session leaves nothing in History or on the leaderboard.
 - The lobby asks **Real money / Casual** (real is the default).
 - **Leaderboard:** the In person / Online switch only appears once an online game has finished, so it adds no clutter until then. Online all-time standings are worked out in the app with `standings()` (in person still uses the `leaderboard` view), and use the same regulars list.
 

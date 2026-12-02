@@ -753,7 +753,10 @@ function Results({
               </motion.li>
             ))}
           </ol>
-          {table.game_id ? (
+          {table.game_id && table.hand_count === 0 && (
+            <p className="mt-4 text-[14px] text-[#c4c7cc]">No hands were played, so nothing is owed or saved.</p>
+          )}
+          {table.game_id && table.hand_count > 0 ? (
             <Link to={`/history/${table.game_id}`} className={`${GOLD_BUTTON} mt-6 flex w-full items-center justify-center`}>
               Who pays whom
             </Link>

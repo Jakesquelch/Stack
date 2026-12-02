@@ -227,6 +227,42 @@ describe('all-in raises that are not full raises', () => {
   })
 })
 
+describe('nobody left to call a raise', () => {
+  it('heads-up: facing an all-in from the shorter stack is call or fold only', () => {
+    let s = deal({ a: 300, b: 1000 })
+    s = play(s, [['a', 300]]) // a (small blind) shoves
+    expect(toActId(s)).toBe('b')
+    const legal = legalActions(s)!
+    expect(legal.canBet).toBe(false)
+    expect(legal.callAmount).toBe(280)
+    rejects(() => play(s, [['b', 1000]]), 'cannot_raise')
+    s = play(s, [['b', 'call']])
+    expect(s.phase).toBe('complete') // board runs out
+  })
+
+  it('after the flop too: a bet that puts the other player all-in can only be called', () => {
+    let s = deal({ a: 1000, b: 200 })
+    s = play(s, [['a', 'call'], ['b', 'check']])
+    expect(s.phase).toBe('flop')
+    s = play(s, [['b', 180]]) // b bets their last 180
+    expect(legalActions(s)!.canBet).toBe(false)
+  })
+
+  it('3-handed: once one folds and the other is all-in, the last player can only call', () => {
+    let s = deal({ a: 300, b: 1000, c: 1000 })
+    s = play(s, [['a', 300], ['b', 'fold']]) // a (button) shoves, small blind folds
+    expect(toActId(s)).toBe('c')
+    expect(legalActions(s)!.canBet).toBe(false)
+  })
+
+  it('3-handed: one all-in still leaves raising open between the other two', () => {
+    let s = deal({ a: 300, b: 1000, c: 1000 })
+    s = play(s, [['a', 300]])
+    expect(toActId(s)).toBe('b')
+    expect(legalActions(s)!.canBet).toBe(true)
+  })
+})
+
 describe('short blinds', () => {
   it('big blind all-in for less than a big blind: others still owe the full big blind', () => {
     let s = deal({ a: 1000, b: 1000, c: 15 }, { holes: ['Kc Kd', 'Qc Qd', 'Ac Ad'], board: BLANKS })

@@ -111,6 +111,7 @@ describe('real money', () => {
       players: [{ player_id: 'a', final_stack: null }],
       buy_ins: [{ player_id: 'a', amount: 2000 }],
       transfers: null,
+      cancel: false,
     })
     // a top-up while out of a hand (a is alone, so nothing is dealt)
     const t2 = run(t1, 'a', { type: 'top_up', amount: 500 })
@@ -143,6 +144,26 @@ describe('real money', () => {
       { player_id: 'b', final_stack: 2010 },
     ])
     expect(m.transfers).toEqual([{ from: 'a', to: 'b', amount: 10 }])
+    expect(m.cancel).toBe(false)
+  })
+
+  it('a session where no hand was dealt is cancelled, not settled', () => {
+    let t = real()
+    t = run(t, 'a', { type: 'sit', buyIn: 2000 })
+    const ended = run(t, 'a', { type: 'end_session' })
+    const m = toSave(t, ended, 1, 'a')!.p_money!
+    expect(ended.handCount).toBe(0)
+    expect(m.cancel).toBe(true)
+    expect(m.transfers).toBeNull()
+  })
+
+  it('players who never overlapped (so no hand) also cancel', () => {
+    let t = real()
+    t = run(t, 'a', { type: 'sit', buyIn: 2000 })
+    t = run(t, 'a', { type: 'leave' })
+    t = run(t, 'b', { type: 'sit', buyIn: 2000 })
+    const ended = run(t, 'b', { type: 'end_session' })
+    expect(toSave(t, ended, 3, 'b')!.p_money!.cancel).toBe(true)
   })
 
   it('someone who left earlier still counts in the settle-up', () => {
