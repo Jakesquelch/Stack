@@ -261,9 +261,9 @@ create table online_actions (
 ## 8. Build phases
 
 ### Phase O0 — Engine (no UI)
-- [ ] Cards, shuffle, hand evaluator with tests (every category, kickers, wheel straight A-2-3-4-5, board plays, split pots)
-- [ ] Betting engine: blinds, actions, min raise, all-in rules, side pots, showdown, heads-up rules
-- [ ] Random-game test: thousands of hands with random legal actions; chips always conserved, no negative stacks, hand always ends
+- [x] Cards, shuffle, hand evaluator with tests (every category, kickers, wheel straight A-2-3-4-5, board plays, split pots)
+- [x] Betting engine: blinds, actions, min raise, all-in rules, side pots, showdown, heads-up rules
+- [x] Random-game test: thousands of hands with random legal actions; chips always conserved, no negative stacks, hand always ends
 
 ### Phase O1 — Server
 - [ ] Migration: tables, RLS, `my_hole_cards`, `games.kind` and new `one_live_game`
