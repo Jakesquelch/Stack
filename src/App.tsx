@@ -45,7 +45,7 @@ export default function App() {
           <Route path="/" element={<Game myPlayerId={playerId} />} />
           <Route path="/online" element={<OnlineLobby />} />
           <Route path="/history" element={<History />} />
-          <Route path="/history/:id" element={<GameDetail />} />
+          <Route path="/history/:id" element={<GameDetail isAdmin={isAdmin} />} />
           <Route path="/leaderboard" element={<Leaderboard myPlayerId={playerId} isAdmin={isAdmin} />} />
           {isAdmin && <Route path="/leaderboard/regulars" element={<Regulars />} />}
           <Route path="*" element={<Navigate to="/" replace />} />

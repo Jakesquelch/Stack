@@ -1,12 +1,16 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Link, useParams } from 'react-router'
+import { Link, useNavigate, useParams } from 'react-router'
+import { Sheet } from '../components/Sheet'
 import { playerTotals, useGame, usePlayerNames } from '../lib/api'
 import { formatDate } from '../lib/game'
+import { showError } from '../lib/errors'
 import { formatNet, formatPence } from '../lib/money'
+import { must, supabase } from '../lib/supabase'
 import { OnlineLabel } from './History'
 
-/** A finished game: everyone's result and who pays whom. Also where Settle lands. */
-export function GameDetail() {
+/** A finished game: everyone's result and who pays whom. Also where Settle lands. The admin can remove it. */
+export function GameDetail({ isAdmin }: { isAdmin: boolean }) {
   const { id } = useParams()
   const game = useGame(id!)
   const nameOf = usePlayerNames(game.data?.game.game_players.map((p) => p.player_id))
@@ -98,6 +102,49 @@ export function GameDetail() {
           </tbody>
         </table>
       </section>
+
+      {isAdmin && g.status === 'finished' && <RemoveGame gameId={g.id} date={date} />}
     </div>
+  )
+}
+
+/** Admin only: takes a game out of History and the leaderboard (it's kept in the database as cancelled) */
+function RemoveGame({ gameId, date }: { gameId: string; date: string }) {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const [confirming, setConfirming] = useState(false)
+
+  const remove = useMutation({
+    mutationFn: async () => must(await supabase.rpc('remove_game', { game_id: gameId })),
+    onSuccess: () => {
+      for (const key of ['history', 'results', 'leaderboard', 'game']) queryClient.invalidateQueries({ queryKey: [key] })
+      navigate('/history', { replace: true })
+    },
+    onError: showError,
+  })
+
+  return (
+    <>
+      <button className="min-h-11 text-sm font-semibold text-rose-400" onClick={() => setConfirming(true)}>
+        Delete this game
+      </button>
+      {confirming && (
+        <Sheet title={`Delete ${date}?`} onClose={() => setConfirming(false)}>
+          <p className="text-slate-300">It disappears from History, the leaderboard and the awards for everyone.</p>
+          <div className="mt-5 flex gap-2">
+            <button className="btn-secondary flex-1" onClick={() => setConfirming(false)}>
+              Keep it
+            </button>
+            <button
+              className="btn flex-1 bg-rose-600 text-white"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate()}
+            >
+              {remove.isPending ? 'Deleting…' : 'Delete'}
+            </button>
+          </div>
+        </Sheet>
+      )}
+    </>
   )
 }

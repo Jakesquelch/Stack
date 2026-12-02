@@ -678,6 +678,7 @@ export type Database = {
         }
         Returns: number
       }
+      remove_game: { Args: { game_id: string }; Returns: undefined }
       set_regular: {
         Args: { player_id: string; regular: boolean }
         Returns: undefined
