@@ -3,7 +3,7 @@
  * Signs in two anonymous crew members, A and B, sits them at a casual table, then tries every route
  * A has to B's hole cards or the deck. Run it against the DEV project only:
  *
- *   POKER_PASSPHRASE='three random words' node --env-file=.env.local scripts/poker-privacy-check.ts
+ *   POKER_PASSPHRASE='three random words' node --experimental-strip-types --env-file=.env.local scripts/poker-privacy-check.ts
  *
  * The passphrase is only read from the environment, never saved. Uses the "Test Alice" and "Test Bob"
  * players (override with POKER_PLAYER_A / POKER_PLAYER_B). Needs no table to be open; ends the session
