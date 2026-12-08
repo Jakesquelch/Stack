@@ -468,6 +468,75 @@ describe('what everyone can see', () => {
   })
 })
 
+describe('showing your cards after the hand', () => {
+  const hole = (t: ReturnType<typeof setup>, id: string) => t.table.hand!.engine.players.find((p) => p.id === id)!.hole
+
+  it('shows one card, then the other, to everyone, and nothing else', () => {
+    const t = setup()
+    t.sit('a', 'b', 'c')
+    t.foldAround()
+    const winner = t.dealt().find((id) => !t.table.hand!.engine.players.find((p) => p.id === id)!.folded)!
+    const [first, second] = hole(t, winner)
+
+    t.do(winner, { type: 'show', cards: [1] })
+    let view = publicHand(t.table.hand!)
+    expect(view.revealed).toEqual({ [winner]: [null, second] })
+    expect(JSON.stringify(view)).not.toContain(`"${first}"`)
+
+    t.do(winner, { type: 'show', cards: [0] })
+    view = publicHand(t.table.hand!)
+    expect(view.revealed).toEqual({ [winner]: [first, second] })
+    // the other players' cards stay hidden
+    for (const id of t.dealt().filter((x) => x !== winner)) {
+      for (const c of hole(t, id)) expect(JSON.stringify(view)).not.toContain(`"${c}"`)
+    }
+  })
+
+  it('shows both at once, and showing again changes nothing', () => {
+    const t = setup()
+    t.sit('a', 'b')
+    t.foldAround()
+    const [p] = t.dealt()
+    t.do(p, { type: 'show', cards: [0, 1] })
+    t.do(p, { type: 'show', cards: [1] })
+    expect(t.table.hand!.revealed).toEqual({ [p]: [0, 1] })
+    expect(publicHand(t.table.hand!).revealed[p]).toEqual(hole(t, p))
+  })
+
+  it('anyone dealt in can show, including players who folded', () => {
+    const t = setup()
+    t.sit('a', 'b', 'c')
+    const folder = t.toAct()!
+    t.foldAround()
+    t.do(folder, { type: 'show', cards: [0] })
+    expect(publicHand(t.table.hand!).revealed[folder]).toEqual([hole(t, folder)[0], null])
+  })
+
+  it('only after the hand, only by players who were in it, and not once the next hand is dealt', () => {
+    const t = setup()
+    t.sit('a', 'b', 'c')
+    t.sit('d') // waits for the next hand
+    rejects(() => t.do('a', { type: 'show', cards: [0] }), 'no_hand')
+    t.foldAround()
+    rejects(() => t.do('d', { type: 'show', cards: [0] }), 'no_hand')
+    rejects(() => t.do('a', { type: 'show', cards: [] }), 'bad_command')
+    rejects(() => t.do('a', { type: 'show', cards: [2] }), 'bad_command')
+    t.tick(NEXT_HAND_DELAY_MS)
+    expect(t.table.hand!.finished).toBe(false)
+    expect(t.table.hand!.revealed).toEqual({})
+    rejects(() => t.do('a', { type: 'show', cards: [0] }), 'no_hand')
+  })
+
+  it("doesn't delay the next hand", () => {
+    const t = setup()
+    t.sit('a', 'b')
+    t.foldAround()
+    const before = t.table.nextHandAt
+    t.do('a', { type: 'show', cards: [0, 1] })
+    expect(t.table.nextHandAt).toBe(before)
+  })
+})
+
 describe('random sessions', () => {
   it('chips are conserved and the table never gets stuck', () => {
     const ids = 'abcdefghij'.split('')
@@ -501,6 +570,7 @@ describe('random sessions', () => {
               { type: 'leave_after_hand', on: rand(3) === 0 },
               { type: 'back' },
               { type: 'leave' },
+              { type: 'show', cards: pick([[0], [1], [0, 1]]) },
             ]
             t.do(who, pick(commands))
           }
@@ -517,5 +587,6 @@ describe('random sessions', () => {
       expect(t.table.status, `seed ${seed}`).toBe('finished')
       expect(results(t.table).reduce((sum, r) => sum + r.net, 0)).toBe(0)
     }
-  })
+    // 60,000 commands: well over vitest's 5s default on a busy machine (fuzz.test.ts does the same)
+  }, 120_000)
 })

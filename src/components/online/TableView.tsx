@@ -10,7 +10,7 @@ import { isMuted, play, setMuted, unlockSound } from '../../lib/sounds'
 import { type Pending, pendingEntry, withPending } from '../../lib/tableStory'
 import { betPosition, clockInfo, mmss, type Point, seatPositions, STAGE } from '../../lib/tableView'
 import { useStory } from '../../lib/useStory'
-import { ActionBar, type BetAction } from './ActionBar'
+import { ActionBar, type BetAction, ShowBar } from './ActionBar'
 import { BuyInDialog, GOLD_BUTTON, LoungeDialog, PLAIN_BUTTON } from './BuyInDialog'
 import { HandLog } from './HandLog'
 import { BetChip, NamePlate, PayoutChips, type PlateInfo } from './NamePlate'
@@ -235,8 +235,11 @@ export function TableView({
     const won = sp?.won ?? 0
     const shown = h?.result?.shown[s.player_id]
     const playerClock = clock && handLive && clock.playerId === s.player_id ? clock : null
-    const hasCards = !!p && !!scene?.dealt && (!sp?.folded || !!sp?.showCards)
-    const faceUp = !!sp?.showCards && !!p?.hole
+    const atShowdown = !!sp?.showCards && !!p?.hole
+    // shown by choice after the hand: null for a card still face down (older hands have no `revealed`)
+    const revealed = scene?.paidOut ? h?.revealed?.[s.player_id] : undefined
+    const hasCards = !!p && !!scene?.dealt && (!sp?.folded || atShowdown || !!revealed)
+    const faceUp = atShowdown || !!revealed
     let badge: string | null = null
     if (won > 0) badge = shown && scene?.showdown ? `Wins ${chips(won)} · ${shown.name}` : `Wins ${chips(won)}`
     else if (shown && sp?.showCards) badge = shown.name
@@ -248,9 +251,9 @@ export function TableView({
       playerId: s.player_id,
       name: nameOf(s.player_id),
       stack: sp ? sp.stack : s.stack,
-      cards: hasCards ? (faceUp ? p!.hole! : [null, null]) : null,
+      cards: hasCards ? (atShowdown ? p!.hole! : (revealed ?? [null, null])) : null,
       cardsFaceUp: faceUp,
-      liftCards: faceUp ? p!.hole!.map((c) => winningCards.has(c)) : [false, false],
+      liftCards: atShowdown ? p!.hole!.map((c) => winningCards.has(c)) : [false, false],
       dealDelays: dealDelays(s.player_id),
       dealFrom: { x: DEALER.x - (at.x - 107), y: DEALER.y - (at.y - 38) },
       dimmed: s.status === 'sitting_out' || (!!sp?.folded && handLive) || (s.stack === 0 && !p),
@@ -291,6 +294,8 @@ export function TableView({
       if (seated.length < 2) return 'Waiting for another player to sit down'
       const broke = seated.filter((s) => s.stack === 0 && s.pending_top_up === 0 && s.player_id !== myPlayerId)
       if (broke.length) return `Waiting for ${broke.map((s) => nameOf(s.player_id)).join(' and ')} to top up`
+      // you're the one out of chips: the Top up prompt says so
+      if (me && me.stack === 0 && me.pending_top_up === 0) return ''
       return 'Waiting for players to come back'
     }
     return ''
@@ -312,7 +317,20 @@ export function TableView({
     return scene && scene.pot > 0 ? `Pot: ${chips(scene.pot)}` : ''
   })()
   const myScene = scene?.players[myPlayerId]
-  const myLift = myCards?.map((c) => winningCards.has(c)) ?? [false, false]
+  // once the hand is over (and you've seen it play out), you can show cards that aren't face up yet
+  const myRevealed = h?.revealed?.[myPlayerId] ?? []
+  const myHidden = [0, 1].filter((i) => !myRevealed[i])
+  /**
+   * My cards once the pot is paid: if I won, both move forward, gold if they're in the winning hand (both
+   * when nobody else was left, as there's no hand to compare). A card I chose to show has a red edge
+   * instead, as feedback that the table can see it.
+   */
+  const myEdge = (i: number): 'gold' | 'red' | null => {
+    if (myRevealed[i]) return 'red'
+    if (iWon && (h?.result?.uncontested || winningCards.has(myCards?.[i] ?? ''))) return 'gold'
+    return null
+  }
+  const canShow = !!h?.finished && !!inHandPlayer && !!scene?.paidOut && settled && !!myCards && !h.result?.shown[myPlayerId] && myHidden.length > 0
 
   return (
     <Room>
@@ -408,6 +426,7 @@ export function TableView({
                   from={{ x: DEALER.x - (448 + i * 84), y: -40 }}
                   delay={i < 3 ? i * 0.14 : 0}
                   lift={winningCards.has(card)}
+                  edge={winningCards.has(card) ? 'gold' : null}
                 />
               ))}
             </AnimatePresence>
@@ -458,7 +477,8 @@ export function TableView({
                   from={{ x: DEALER.x - (spots[0].x - 81 + 42 + i * 84), y: DEALER.y - (spots[0].y - 134 + 59) }}
                   delay={dealDelays(myPlayerId)[i]}
                   rotate={i === 0 ? -6 : 6}
-                  lift={myLift[i] ?? false}
+                  lift={iWon}
+                  edge={myEdge(i)}
                   dim={!!myScene?.folded}
                 />
               ))}
@@ -504,7 +524,25 @@ export function TableView({
                 >
                   <ActionBar hand={h} chips={chips} parseChips={parseChips} pending={busy} status={myStatus} onAct={act} />
                 </motion.div>
-              ) : me.status === 'sitting_out' || (me.stack === 0 && me.pending_top_up === 0 && !inHandPlayer) ? (
+              ) : canShow && h ? (
+                <motion.div
+                  key={`show-${h.handNo}`}
+                  initial={{ y: 40, opacity: 0 }}
+                  animate={{ y: 0, opacity: 1 }}
+                  exit={{ y: 24, opacity: 0, transition: { duration: 0.15 } }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                >
+                  <ShowBar
+                    cards={myCards!}
+                    hidden={myHidden}
+                    pending={busy}
+                    onShow={(cards) => {
+                      play('press')
+                      command({ type: 'show', cards })
+                    }}
+                  />
+                </motion.div>
+              ) : me.status === 'sitting_out' || (me.stack === 0 && me.pending_top_up === 0 && !(handLive && inHandPlayer)) ? (
                 <motion.div key="away" className="flex w-[470px] flex-col items-end gap-2" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
                   <p className="text-[15px] text-[#d1d5db]">
                     {me.stack === 0 ? "You're out of chips. Top up to keep playing." : "You're sitting out. You'll post the big blind when you come back."}

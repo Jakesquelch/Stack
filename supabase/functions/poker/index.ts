@@ -26,7 +26,7 @@ const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 const MAX_ATTEMPTS = 4
 
 const COMMANDS = new Set([
-  'sit', 'top_up', 'act', 'tick', 'sit_out_next_hand', 'sit_out_next_bb', 'leave_after_hand', 'back', 'leave', 'end_session',
+  'sit', 'top_up', 'act', 'tick', 'sit_out_next_hand', 'sit_out_next_bb', 'leave_after_hand', 'back', 'leave', 'end_session', 'show',
 ])
 
 const cors = {

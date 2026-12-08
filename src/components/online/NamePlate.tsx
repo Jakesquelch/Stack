@@ -84,6 +84,7 @@ export function NamePlate({ at, info, chips }: { at: Point; info: PlateInfo; chi
                 delay={info.dealDelays[i] ?? 0}
                 rotate={info.cardsFaceUp ? 0 : i === 0 ? -6 : 6}
                 lift={info.liftCards[i]}
+                edge={info.liftCards[i] ? 'gold' : null}
               />
             ))}
           </AnimatePresence>

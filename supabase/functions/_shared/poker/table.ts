@@ -14,8 +14,9 @@
  * - Anyone not dealt into a hand owes a big blind, posted live when they're next dealt in.
  * - Leaving mid-hand folds you when your turn comes; you're cashed out when the hand ends (even if you'd
  *   already folded: an uncalled bet can still come back to you).
+ * - Once a hand ends, anyone dealt into it can show one or both of their cards, until the next hand is dealt.
  */
-import { type RandomInt, secureRandomInt, shuffledDeck } from './cards.ts'
+import { type Card, type RandomInt, secureRandomInt, shuffledDeck } from './cards.ts'
 import { act, type Action, type HandState, legalActions, MAX_PLAYERS, potTotal, publicView, startHand } from './engine.ts'
 
 export type Mode = 'real' | 'casual'
@@ -48,7 +49,7 @@ export const DEFAULT_BUY_IN = 2000
 /** No heartbeat for this long = disconnected */
 export const STALE_AFTER_MS = 20_000
 /** Pause after a hand ends so everyone can see the result */
-export const NEXT_HAND_DELAY_MS = 5_000
+export const NEXT_HAND_DELAY_MS = 7_000
 /** Extra pause for a showdown (hands are turned over before the pot moves) */
 export const SHOWDOWN_EXTRA_MS = 2_500
 /** Extra pause per street dealt in an all-in run-out (the app reveals them one at a time) */
@@ -104,6 +105,8 @@ export type TableHand = {
   /** Players who've had their disconnect grace this hand (one each) */
   graceUsed: string[]
   finished: boolean
+  /** Cards players chose to show after the hand: player id → which of their hole cards (0 and/or 1) */
+  revealed: Record<string, number[]>
 }
 
 export type Table = {
@@ -143,6 +146,8 @@ export type Command =
   | { type: 'back' }
   | { type: 'leave' }
   | { type: 'end_session' }
+  /** After the hand: turn over some of your cards (0 = first, 1 = second) */
+  | { type: 'show'; cards: number[] }
 
 export type TableErrorCode =
   | 'table_closed'
@@ -217,6 +222,8 @@ function run(t: Table, playerId: string, c: Command, ctx: Context) {
       return
     case 'sit':
       return sit(t, playerId, c.buyIn)
+    case 'show':
+      return show(t, playerId, c.cards)
     case 'end_session':
       if (t.status !== 'open') return
       if (inProgress(t)) t.closing = true
@@ -326,6 +333,21 @@ function sit(t: Table, playerId: string, buyIn: number) {
   Object.assign(seat, { order, stack: buyIn, status: 'active', timeouts: 0, owesBigBlind: false })
   seat.boughtIn += buyIn
   if (!existing) t.seats.push(seat)
+}
+
+/**
+ * Shows some of your cards once the hand is over. Needs no seat: you may have left as the hand ended.
+ * Showing a card that's already face up (shown before, or at showdown) does nothing.
+ */
+function show(t: Table, playerId: string, cards: number[]) {
+  if (!Array.isArray(cards) || !cards.length || !cards.every((i) => i === 0 || i === 1)) {
+    throw new TableError('bad_command', 'Pick which cards to show (0 and/or 1)')
+  }
+  const h = t.hand
+  if (!h || !h.engine.players.some((p) => p.id === playerId)) throw new TableError('no_hand', "You weren't in the last hand")
+  if (!h.finished) throw new TableError('no_hand', 'You can show your cards once the hand is over')
+  const shown = new Set<number>([...(h.revealed[playerId] ?? []), ...cards])
+  h.revealed[playerId] = [0, 1].filter((i) => shown.has(i))
 }
 
 // ---------------------------------------------------------------- moving the table along
@@ -460,7 +482,7 @@ function deal(t: Table, ctx: Context): boolean {
     for (const s of seated(t)) s.owesBigBlind = !players.includes(s)
     t.buttonPlayer = players[button].playerId
     t.handCount++
-    t.hand = { id: ctx.newId(), handNo: t.handCount, engine, clock: null, graceUsed: [], finished: false }
+    t.hand = { id: ctx.newId(), handNo: t.handCount, engine, clock: null, graceUsed: [], finished: false, revealed: {} }
     syncStacks(t)
     return true
   }
@@ -553,8 +575,13 @@ export function results(t: Table): { playerId: string; boughtIn: number; net: nu
   }))
 }
 
-/** The hand as everyone may see it: no deck, no hole cards except those shown at showdown */
+/** The hand as everyone may see it: no deck, no hole cards except those shown at showdown or after the hand */
 export function publicHand(h: TableHand) {
+  const revealed: Record<string, (Card | null)[]> = {}
+  for (const [id, which] of Object.entries(h.revealed ?? {})) {
+    const hole = h.engine.players.find((p) => p.id === id)?.hole
+    if (hole && which.length) revealed[id] = hole.map((card, i) => (which.includes(i) ? card : null))
+  }
   return {
     handNo: h.handNo,
     finished: h.finished,
@@ -563,6 +590,8 @@ export function publicHand(h: TableHand) {
     /** What the player to act may do (not secret: anyone could work it out from the actions) */
     legal: h.finished ? null : legalActions(h.engine),
     ...publicView(h.engine, null),
+    /** Cards shown after the hand, by choice: null for a card still face down */
+    revealed,
   }
 }
 

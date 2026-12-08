@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { fromLoaded, type Loaded, seatRow, tableRow, toSave } from './store.ts'
-import { apply, type Command, newTable, STANDARD_SETTINGS, type Table } from './table.ts'
+import { apply, type Command, newTable, NEXT_HAND_DELAY_MS, STANDARD_SETTINGS, type Table } from './table.ts'
 import { seededRandom } from './testing.ts'
 
 const NOW = Date.parse('2026-12-02T20:00:00Z')
@@ -87,7 +87,7 @@ describe('saving', () => {
     const save = toSave(t, after, 1, 'a')!
     expect(save.p_hands[0].finished).toBe(true)
     expect(save.p_hands[0].action_deadline).toBeNull()
-    expect(save.p_table.next_hand_at).toBe(new Date(NOW + 5000).toISOString())
+    expect(save.p_table.next_hand_at).toBe(new Date(NOW + NEXT_HAND_DELAY_MS).toISOString())
   })
 })
 

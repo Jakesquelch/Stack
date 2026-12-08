@@ -162,6 +162,11 @@ export function handLog(hand: PublicHand, name: (id: string) => string, chips: (
     }
     for (const [id, won] of Object.entries(hand.result.payouts)) lines.push({ text: `${name(id)} wins`, amount: chips(won) })
   }
+  // shown by choice after the hand (older hands have no `revealed`)
+  for (const [id, cards] of Object.entries(hand.revealed ?? {})) {
+    if (hand.result?.shown[id]) continue
+    lines.push({ text: `${name(id)} shows ${cardsText(cards.filter((c) => c !== null))}`, amount: '' })
+  }
   return lines
 }
 

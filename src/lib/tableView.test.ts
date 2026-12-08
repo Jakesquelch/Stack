@@ -132,4 +132,24 @@ describe('hand log', () => {
       'A wins 4000',
     ])
   })
+
+  it('adds cards shown by choice after the hand', () => {
+    const hand = {
+      board: [],
+      log: [
+        { street: 'preflop', playerId: 'a', type: 'post_sb', amount: 10, to: 10 },
+        { street: 'preflop', playerId: 'b', type: 'post_bb', amount: 20, to: 20 },
+        { street: 'preflop', playerId: 'a', type: 'fold', amount: 0 },
+        { street: 'preflop', playerId: 'b', type: 'return_uncalled', amount: 10 },
+      ],
+      players: [
+        { id: 'a', hole: null },
+        { id: 'b', hole: null },
+      ],
+      result: { uncontested: true, pots: [], payouts: { b: 20 }, shown: {} },
+      revealed: { b: [null, 'Kc'], a: ['7d', '2c'] },
+    } as never
+    const lines = handLog(hand, (id) => id.toUpperCase(), String).map((l) => l.text + (l.amount ? ` ${l.amount}` : ''))
+    expect(lines.slice(-3)).toEqual(['B wins 20', 'B shows K♣', 'A shows 7♦ 2♣'])
+  })
 })

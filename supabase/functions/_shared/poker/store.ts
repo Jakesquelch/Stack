@@ -129,7 +129,8 @@ export function fromLoaded(l: Loaded): { table: Table; version: number; lastSeen
     nextHandAt: ms(r.next_hand_at),
     handCount: r.hand_count,
     seats: l.seats.map(seatFromRow).sort((a, b) => a.order - b.order),
-    hand: l.hand,
+    // hands saved before cards could be shown after the hand have no `revealed`
+    hand: l.hand ? { ...l.hand, revealed: l.hand.revealed ?? {} } : null,
   }
   const lastSeen = Object.fromEntries(Object.entries(l.presence).map(([id, at]) => [id, Date.parse(at)]))
   return { table, version: r.version, lastSeen, now: Date.parse(l.now) }

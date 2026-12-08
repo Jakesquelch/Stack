@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { PublicHand } from '../../lib/online'
-import { clampBet, presets } from '../../lib/tableView'
+import { cardsText, clampBet, presets } from '../../lib/tableView'
 
 export type BetAction = { type: 'fold' } | { type: 'check' } | { type: 'call' } | { type: 'bet'; to: number }
 
@@ -192,6 +192,42 @@ export function ActionBar({
         )}
       </div>
       <div className="mt-0.5 text-right text-[12px] text-[#d1d5db]">{status}</div>
+    </div>
+  )
+}
+
+/**
+ * After the hand: show one of your cards, or both, to the table. Only cards still face down get a button.
+ * Same place and size as the bet buttons, so it's easy to hit on a phone.
+ */
+export function ShowBar({
+  cards,
+  hidden,
+  pending,
+  onShow,
+}: {
+  /** Your two cards */
+  cards: string[]
+  /** Which of them (0, 1) are still face down to everyone else */
+  hidden: number[]
+  pending: boolean
+  onShow: (cards: number[]) => void
+}) {
+  return (
+    <div className="flex w-[470px] flex-col gap-2">
+      <div className="flex gap-2">
+        {hidden.map((i) => (
+          <button key={i} className={`${GOLD} text-[17px]`} disabled={pending} onClick={() => onShow([i])}>
+            Show {cardsText([cards[i]])}
+          </button>
+        ))}
+        {hidden.length === 2 && (
+          <button className={`${GOLD} text-[17px]`} disabled={pending} onClick={() => onShow([0, 1])}>
+            Show both
+          </button>
+        )}
+      </div>
+      <div className="mt-0.5 text-right text-[12px] text-[#d1d5db]">Let the table see your cards</div>
     </div>
   )
 }

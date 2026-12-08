@@ -128,18 +128,33 @@ check(!!outsiderCards.error || !outsiderCards.data || (outsiderCards.data as str
 const outsiderPoker = await outsider.functions.invoke('poker', { body: { type: 'tick', tableId } })
 check(!!outsiderPoker.error, 'poker function: refused')
 
+/** Folds the latest hand until it's over (or the table has closed) */
+async function foldOut() {
+  for (let i = 0; i < 6; i++) {
+    const t = await a.db.from('online_tables').select('status').eq('id', tableId).single()
+    if (t.data?.status === 'finished') return
+    const h = await a.db.from('online_hands').select('state').eq('table_id', tableId).order('hand_no', { ascending: false }).limit(1).single()
+    const s = h.data!.state as typeof state & { finished: boolean }
+    if (s.finished || s.toAct === null) return
+    const who = s.players[s.toAct].id === a.playerId ? a : b
+    await poker(who.db, { type: 'act', tableId, handNo: s.handNo, seq: s.log.length, action: { type: 'fold' } })
+  }
+}
+
+console.log('Showing cards after the hand')
+const early = await poker(b.db, { type: 'show', tableId, cards: [0] }).catch((e) => String(e))
+check(String(early).includes('no_hand'), 'showing during the hand: refused')
+await foldOut() // nobody reaches a showdown, so no cards are turned over by the rules
+await poker(b.db, { type: 'show', tableId, cards: [1] })
+const afterShow = JSON.stringify((await a.db.from('online_hands').select('state').eq('id', handId).single()).data)
+check(afterShow.includes(`"${cardsB![1]}"`), "B shows their second card: A sees it")
+check(!afterShow.includes(`"${cardsB![0]}"`), "B's other card stays hidden")
+check(!cardsA!.some((c) => afterShow.includes(`"${c}"`)), "A's cards (not shown) stay hidden")
+
 console.log('Cleaning up')
 await poker(a.db, { type: 'end_session', tableId })
-// end_session waits for the hand: fold it out
-for (let i = 0; i < 6; i++) {
-  const t = await a.db.from('online_tables').select('status').eq('id', tableId).single()
-  if (t.data?.status === 'finished') break
-  const h = await a.db.from('online_hands').select('state').eq('table_id', tableId).order('hand_no', { ascending: false }).limit(1).single()
-  const s = h.data!.state as typeof state & { finished: boolean }
-  if (s.finished || s.toAct === null) break
-  const who = s.players[s.toAct].id === a.playerId ? a : b
-  await poker(who.db, { type: 'act', tableId, handNo: s.handNo, seq: s.log.length, action: { type: 'fold' } })
-}
+// end_session waits for any hand in progress: fold it out
+await foldOut()
 const final = await a.db.from('online_tables').select('status').eq('id', tableId).single()
 check(final.data?.status === 'finished', 'table closed')
 await a.db.removeAllChannels()

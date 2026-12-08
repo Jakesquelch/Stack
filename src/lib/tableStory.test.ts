@@ -6,7 +6,7 @@ import { deal, play, seededRandom } from '../../supabase/functions/_shared/poker
 import { beats, pendingEntry, sceneAt, withPending } from './tableStory'
 
 const view = (engine: HandState, handNo = 1) =>
-  publicHand({ id: 'h', handNo, engine, clock: null, graceUsed: [], finished: engine.phase === 'complete' })
+  publicHand({ id: 'h', handNo, engine, clock: null, graceUsed: [], finished: engine.phase === 'complete', revealed: {} })
 
 const kinds = (hand: ReturnType<typeof view>) =>
   beats(hand).map((b) => (b.kind === 'log' ? `${b.entry.playerId}:${b.entry.type}` : b.kind === 'board' ? `board:${b.street}` : b.kind))
