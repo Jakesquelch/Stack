@@ -3,7 +3,7 @@
  * the normal way, but can't change or delete a finished game by calling the API directly.
  * Run it against the DEV project only:
  *
- *   POKER_PASSPHRASE='three random words' node --experimental-strip-types --env-file=.env.local scripts/history-lock-check.ts
+ *   POKER_PASSPHRASE='three random words' npm run check:history-lock
  *
  * The passphrase is only read from the environment, never saved. Plays a short game night with the
  * "Test Alice" and "Test Bob" players (override with POKER_PLAYER_A / POKER_PLAYER_B), so it needs no

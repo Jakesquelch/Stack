@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "test": "vitest",
     "types": "supabase gen types typescript --linked > src/lib/database.types.ts",
-    "icons": "pwa-assets-generator"
+    "icons": "pwa-assets-generator",
+    "check:privacy": "node --env-file=.env.local node_modules/.bin/jiti scripts/poker-privacy-check.ts",
+    "check:history-lock": "node --env-file=.env.local node_modules/.bin/jiti scripts/history-lock-check.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.117.2",
@@ -27,6 +29,7 @@
     "@types/react-dom": "^19.2.7",
     "@vite-pwa/assets-generator": "^1.0.4",
     "@vitejs/plugin-react": "^6.1.1",
+    "jiti": "^2.7.0",
     "oxlint": "^1.81.0",
     "supabase": "^2.119.0",
     "tailwindcss": "^4.3.3",
