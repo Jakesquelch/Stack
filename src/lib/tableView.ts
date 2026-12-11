@@ -26,13 +26,80 @@ export function seatPositions(count: number, viewerSeated: boolean): Point[] {
  * Where a player's bet sits, clear of every plate, everyone's cards and the board (checked in the tests
  * for 2 to 9 players). Seats at the top bet just below their plate, seats at the sides bet beside it,
  * seats at the bottom bet above it (away from the cards tucked behind its left side), and your own
- * bet sits to the left of your cards.
+ * bet sits to the left of your cards. A bet grows to the right as its amount gets longer (see betBox).
  */
 export function betPosition(seat: Point, isViewer = false): Point {
   if (isViewer) return { x: seat.x - 150, y: seat.y - 80 }
-  if (seat.y < RING.cy - 80) return { x: seat.x, y: seat.y + 52 }
-  if (Math.abs(seat.y - RING.cy) <= 80) return { x: seat.x < RING.cx ? seat.x + 145 : seat.x - 145, y: seat.y }
-  return seat.x < RING.cx ? { x: seat.x + 60, y: seat.y - 60 } : { x: seat.x - 140, y: seat.y - 50 }
+  // along the top, a little lower: room for the dealer button beside the bet, clear of the plate
+  if (seat.y < RING.cy - 80) return { x: seat.x, y: seat.y + (seat.y < RING.cy - 150 ? 57 : 52) }
+  if (Math.abs(seat.y - RING.cy) <= 80) return { x: seat.x < RING.cx ? seat.x + 145 : seat.x - 175, y: seat.y }
+  return seat.x < RING.cx ? { x: seat.x + 60, y: seat.y - 60 } : { x: seat.x - 160, y: seat.y - 50 }
+}
+
+type Box = [left: number, top: number, right: number, bottom: number]
+const overlaps = (a: Box, b: Box) => !(a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1])
+
+/**
+ * The space a bet takes: BetChip starts 30px left of its point and grows right. 90px fits "£1,234.50"
+ * (84px, measured in the browser), more than anyone can have when top-ups bring new money in.
+ */
+export function betBox(bet: Point): Box {
+  return [bet.x - 30, bet.y - 10, bet.x + 60, bet.y + 10]
+}
+
+/** The dealer button is 26px round */
+export const DEALER_BUTTON_SIZE = 26
+
+/** Plates, everyone's cards, the board and every bet: what the dealer button must stay off */
+function taken(spots: Point[], viewerSeated: boolean): Box[] {
+  const boxes: Box[] = [[434, 236, 846, 342]]
+  spots.forEach((p, i) => {
+    boxes.push([p.x - 107, p.y - 38, p.x + 107, p.y + 38])
+    const mine = viewerSeated && i === 0
+    // my cards fan above my plate; everyone else's are tucked behind the top left of theirs
+    boxes.push(mine ? [p.x - 81, p.y - 134, p.x + 81, p.y - 16] : [p.x - 97, p.y - 90, p.x + 5, p.y - 20])
+    boxes.push(betBox(betPosition(p, mine)))
+  })
+  return boxes
+}
+
+/**
+ * Your dealer button: on the STACK written on the felt, between the T and the A, under the T's bar.
+ * Measured in the browser (Inter 800, 48px, 0.18em tracking): T ends at 608, A starts at 613, letters
+ * run from 405 to 439. Move this if that text moves or changes (TableView.tsx, "the table").
+ */
+const BETWEEN_T_AND_A: Point = { x: 610, y: 426 }
+
+/**
+ * Where the dealer button sits (its centre) for the player in `spots[i]`: on the felt in front of them.
+ * Yours goes on the STACK on the felt, in front of your cards. Everyone else's goes beside their bet: towards the middle
+ * if that's clear, else the other side, else above or below it. Checked for 2 to 9 players in the tests.
+ */
+export function dealerPosition(spots: Point[], i: number, viewerSeated: boolean): Point {
+  const seat = spots[i]
+  if (viewerSeated && i === 0) return BETWEEN_T_AND_A
+  const bet = betPosition(seat)
+  const [l, t, r, b] = betBox(bet)
+  const gap = 10 + DEALER_BUTTON_SIZE / 2
+  const inward = seat.x < RING.cx ? 1 : -1
+  // beside the bet, towards the middle first, then the far side; nudged out or up/down if that's crowded
+  const beside: Point[] = []
+  for (const side of [inward, -inward]) {
+    for (const [out, dy] of [[6, 0], [6, 10], [6, -10], [16, 10], [16, -10]]) {
+      beside.push({ x: side > 0 ? r + gap + out : l - gap - out, y: bet.y + dy })
+    }
+  }
+  const mid = (l + r) / 2
+  // bets don't grow up or down, so above and below can sit closer
+  const near = 6 + DEALER_BUTTON_SIZE / 2
+  const candidates = [...beside, { x: mid, y: t - near }, { x: mid, y: b + near }]
+  const blocked = taken(spots, viewerSeated)
+  // with some space round it so it never looks squashed: 6px if there's room, at least 4px (the tests check)
+  const clear = (space: number) => (c: Point) => {
+    const half = DEALER_BUTTON_SIZE / 2 + space
+    return !blocked.some((box) => overlaps([c.x - half, c.y - half, c.x + half, c.y + half], box))
+  }
+  return candidates.find(clear(6)) ?? candidates.find(clear(4)) ?? candidates[0]
 }
 
 const SUITS: Record<string, { symbol: string; name: string; red: boolean }> = {

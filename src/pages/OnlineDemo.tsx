@@ -33,8 +33,11 @@ const ctx = (): Context => ({
   newId: () => crypto.randomUUID(),
 })
 
-function freshTable(me: string, bots: number): Table {
-  let t = newTable('demo', me, { mode: 'casual', ...STANDARD_SETTINGS })
+type Mode = 'casual' | 'real'
+
+function freshTable(me: string, bots: number, mode: Mode): Table {
+  // real money shows amounts as £ (the demo saves nothing, so its game id is made up)
+  let t = newTable('demo', me, { mode, ...STANDARD_SETTINGS }, mode === 'real' ? 'demo-game' : undefined)
   // hold the first deal back a moment, so everyone is seated and you see it dealt
   t.nextHandAt = Date.now() + 800
   t = apply(t, me, { type: 'sit', buyIn: 2000 }, ctx())
@@ -68,7 +71,8 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
   const [botCount, setBotCount] = useState(3)
   const [style, setStyle] = useState<Style>('normal')
   const [latency, setLatency] = useState(150)
-  const [table, setTable] = useState(() => freshTable(myPlayerId, 3))
+  const [mode, setMode] = useState<Mode>('real')
+  const [table, setTable] = useState(() => freshTable(myPlayerId, 3, 'real'))
   const [game, setGame] = useState(0)
   const latest = useRef(table)
   useEffect(() => {
@@ -123,8 +127,8 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
   const hand = useMemo(() => (table.hand ? publicHand(table.hand) : null), [table.hand])
   const myCards = table.hand?.engine.players.find((p) => p.id === myPlayerId)?.hole ?? null
 
-  const reset = (bots = botCount) => {
-    const t = freshTable(myPlayerId, bots)
+  const reset = (bots = botCount, money = mode) => {
+    const t = freshTable(myPlayerId, bots, money)
     latest.current = t
     setTable(t)
     setGame((g) => g + 1)
@@ -151,43 +155,60 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
       }}
       onBack={() => navigate('/online')}
       extra={
-        <div className="absolute top-[64px] right-3 z-[12] flex w-[180px] flex-col gap-2 rounded-xl border border-[#3a3c40] bg-[#141516]/90 p-3 text-[13px]">
-          <div className="font-bold text-[#f6d27a]">Demo table</div>
-          <label className="flex flex-col gap-1">
-            Bots play
-            <select className="rounded bg-[#26272a] px-2 py-1" value={style} onChange={(e) => setStyle(e.target.value as Style)}>
-              <option value="normal">Normally</option>
-              <option value="loose">Loose (more betting)</option>
-              <option value="shove">All-in a lot</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1">
-            Server delay
-            <select className="rounded bg-[#26272a] px-2 py-1" value={latency} onChange={(e) => setLatency(Number(e.target.value))}>
-              <option value={0}>None</option>
-              <option value={150}>150 ms (typical)</option>
-              <option value={600}>600 ms (slow)</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1">
-            Bots
-            <select
-              className="rounded bg-[#26272a] px-2 py-1"
-              value={botCount}
-              onChange={(e) => {
-                setBotCount(Number(e.target.value))
-                reset(Number(e.target.value))
-              }}
-            >
-              <option value={1}>1 (heads-up)</option>
-              <option value={2}>2</option>
-              <option value={3}>3</option>
-            </select>
-          </label>
-          <button className="mt-1 cursor-pointer rounded bg-[#26272a] py-1.5 font-semibold" onClick={() => reset()}>
-            Start again
-          </button>
-        </div>
+        // folds away so it doesn't cover the seat on the right
+        <details className="group absolute top-[64px] right-3 z-[12] w-[180px] rounded-xl border border-[#3a3c40] bg-[#141516]/90 p-3 text-[13px]">
+          <summary className="cursor-pointer font-bold text-[#f6d27a] group-open:mb-2">Demo table</summary>
+          <div className="flex flex-col gap-2">
+            <label className="flex flex-col gap-1">
+              Money
+              <select
+                className="rounded bg-[#26272a] px-2 py-1"
+                value={mode}
+                onChange={(e) => {
+                  setMode(e.target.value as Mode)
+                  reset(botCount, e.target.value as Mode)
+                }}
+              >
+                <option value="real">Real money (£)</option>
+                <option value="casual">Casual (chips)</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              Bots play
+              <select className="rounded bg-[#26272a] px-2 py-1" value={style} onChange={(e) => setStyle(e.target.value as Style)}>
+                <option value="normal">Normally</option>
+                <option value="loose">Loose (more betting)</option>
+                <option value="shove">All-in a lot</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              Server delay
+              <select className="rounded bg-[#26272a] px-2 py-1" value={latency} onChange={(e) => setLatency(Number(e.target.value))}>
+                <option value={0}>None</option>
+                <option value={150}>150 ms (typical)</option>
+                <option value={600}>600 ms (slow)</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              Bots
+              <select
+                className="rounded bg-[#26272a] px-2 py-1"
+                value={botCount}
+                onChange={(e) => {
+                  setBotCount(Number(e.target.value))
+                  reset(Number(e.target.value))
+                }}
+              >
+                <option value={1}>1 (heads-up)</option>
+                <option value={2}>2</option>
+                <option value={3}>3</option>
+              </select>
+            </label>
+            <button className="mt-1 cursor-pointer rounded bg-[#26272a] py-1.5 font-semibold" onClick={() => reset()}>
+              Start again
+            </button>
+          </div>
+        </details>
       }
     />
   )

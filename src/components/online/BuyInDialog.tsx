@@ -93,23 +93,25 @@ export function BuyInDialog({
           </div>
         </div>
       )}
-      <div className="flex items-center gap-2.5">
-        <label htmlFor="buyin-typed" className="text-[14px] text-[#d1d5db]">
-          Or type an amount
-        </label>
-        <div className="ml-auto flex items-center gap-1 rounded-lg border border-[#5b5f66] bg-[#0e0f10] px-2.5 focus-within:border-[#e9c46a]">
-          {unit && <span className="text-[#c4c7cc]">{unit}</span>}
-          <input
-            id="buyin-typed"
-            inputMode="decimal"
-            autoComplete="off"
-            value={typed ?? chips(amount).replace(unit, '')}
-            onChange={(e) => setTyped(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && valid && !pending && onConfirm(parsed)}
-            className="min-h-10 w-24 bg-transparent text-[16px] font-bold text-white outline-none"
-          />
+      {max > min && (
+        <div className="flex items-center gap-2.5">
+          <label htmlFor="buyin-typed" className="text-[14px] text-[#d1d5db]">
+            Or type an amount
+          </label>
+          <div className="ml-auto flex items-center gap-1 rounded-lg border border-[#5b5f66] bg-[#0e0f10] px-2.5 focus-within:border-[#e9c46a]">
+            {unit && <span className="text-[#c4c7cc]">{unit}</span>}
+            <input
+              id="buyin-typed"
+              inputMode="decimal"
+              autoComplete="off"
+              value={typed ?? chips(amount).replace(unit, '')}
+              onChange={(e) => setTyped(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && valid && !pending && onConfirm(parsed)}
+              className="min-h-10 w-24 bg-transparent text-[16px] font-bold text-white outline-none"
+            />
+          </div>
         </div>
-      </div>
+      )}
       {!valid && <p className="-mt-2 text-right text-[13px] text-[#fca5a5]">Between {chips(min)} and {chips(max)}</p>}
       <div className="mt-1 flex gap-2.5">
         <button className={`${PLAIN_BUTTON} flex-1`} onClick={onClose}>

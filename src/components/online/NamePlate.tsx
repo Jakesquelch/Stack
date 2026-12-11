@@ -21,7 +21,6 @@ export type PlateInfo = {
   dimmed: boolean
   badge: string | null
   lastAction: { label: string; tone: Tone } | null
-  isDealer: boolean
   isMe: boolean
   isWinner: boolean
   /** Turn clock, when it's this player's turn */
@@ -161,16 +160,6 @@ export function NamePlate({ at, info, chips }: { at: Point; info: PlateInfo; chi
         <span className="absolute top-16 left-9 -translate-x-1/2 rounded-[5px] border border-[#5b5f66] bg-[#2b2d31] px-2 py-0.5 text-[12px] font-bold whitespace-nowrap text-[#e5e7eb]">
           {info.clock?.label ?? info.badge}
         </span>
-      )}
-      {info.isDealer && (
-        <motion.span
-          layoutId="dealer-button"
-          className="absolute top-6 -right-[34px] flex h-[26px] w-[26px] items-center justify-center rounded-full bg-white text-[12px] font-extrabold text-[#111827] shadow-[0_2px_6px_rgba(0,0,0,0.5)]"
-          aria-label="Dealer button"
-          transition={{ duration: 0.5, ease: 'easeInOut' }}
-        >
-          D
-        </motion.span>
       )}
     </div>
   )

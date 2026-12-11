@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { betPosition, cardFace, clampBet, clockInfo, handLog, mmss, presets, seatPositions } from './tableView'
+import { betPosition, cardFace, clampBet, betBox, clockInfo, DEALER_BUTTON_SIZE, dealerPosition, handLog, mmss, presets, seatPositions } from './tableView'
 
 describe('seat positions', () => {
   it('puts the viewer at the bottom centre and goes clockwise (left, then top)', () => {
@@ -25,7 +25,7 @@ describe('seat positions', () => {
     }
   })
 
-  it('bets never cover a plate, anyone\'s cards, the board or another bet (2-9 players, seated or watching)', () => {
+  it('bets and the dealer button never cover a plate, anyone\'s cards, the board or another bet (2-9 players, seated or watching)', () => {
     type Box = [number, number, number, number]
     const overlap = (a: Box, b: Box) => !(a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1])
     for (let n = 2; n <= 9; n++) {
@@ -40,10 +40,18 @@ describe('seat positions', () => {
         const chips: Box[] = []
         spots.forEach((p, i) => {
           const bet = betPosition(p, seated && i === 0)
-          const chip: Box = [bet.x - 30, bet.y - 10, bet.x + 30, bet.y + 10]
+          const chip: Box = betBox(bet)
           for (const [name, box] of obstacles) expect(overlap(chip, box), `${n} players, seat ${i} bet hits ${name}`).toBe(false)
           for (const other of chips) expect(overlap(chip, other), `${n} players, seat ${i} bet hits another bet`).toBe(false)
           chips.push(chip)
+        })
+        // the dealer button keeps at least 4px clear of all of the above and every bet
+        spots.forEach((_, i) => {
+          const c = dealerPosition(spots, i, seated)
+          const r = DEALER_BUTTON_SIZE / 2 + 4
+          const d: Box = [c.x - r, c.y - r, c.x + r, c.y + r]
+          for (const [name, box] of obstacles) expect(overlap(d, box), `${n} players, seat ${i} dealer button hits ${name}`).toBe(false)
+          for (const chip of chips) expect(overlap(d, chip), `${n} players, seat ${i} dealer button hits a bet`).toBe(false)
         })
       }
     }

@@ -8,7 +8,7 @@ import { parsePounds } from '../../lib/money'
 import { chipFormatter, type OnlineSeat, type OnlineTable, PokerCommandError, type PublicHand, stakes, useNow } from '../../lib/online'
 import { isMuted, play, setMuted, unlockSound } from '../../lib/sounds'
 import { type Pending, pendingEntry, withPending } from '../../lib/tableStory'
-import { betPosition, clockInfo, mmss, type Point, seatPositions, STAGE } from '../../lib/tableView'
+import { betPosition, clockInfo, DEALER_BUTTON_SIZE, dealerPosition, mmss, type Point, seatPositions, STAGE } from '../../lib/tableView'
 import { useStory } from '../../lib/useStory'
 import { ActionBar, type BetAction, ShowBar } from './ActionBar'
 import { BuyInDialog, GOLD_BUTTON, LoungeDialog, PLAIN_BUTTON } from './BuyInDialog'
@@ -160,6 +160,8 @@ export function TableView({
 
   const seated = allSeats.filter((s) => s.status !== 'left')
   const me = seated.find((s) => s.player_id === myPlayerId) ?? null
+  // left earlier this session with chips: sitting down again carries on with them (see sit in table.ts)
+  const carryOn = me ? 0 : (allSeats.find((s) => s.player_id === myPlayerId)?.cashed_out ?? 0)
   const h = shownHand
   const handLive = !!h && !h.finished
   const inHandPlayer = h?.players.find((p) => p.id === myPlayerId) ?? null
@@ -218,6 +220,8 @@ export function TableView({
   const spots = seatPositions(ring.length, !!me)
   const spotOf = (id: string) => spots[ring.findIndex((s) => s.player_id === id)]
   const buttonId = h ? h.players[h.button]?.id : null
+  const buttonSpot = ring.findIndex((s) => s.player_id === buttonId)
+  const dealerAt = buttonSpot >= 0 ? dealerPosition(spots, buttonSpot, !!me) : null
   const n = h?.players.length ?? 0
   /** Seconds until each of a player's two cards arrives: one at a time, starting left of the button */
   const dealDelays = (id: string) => {
@@ -261,7 +265,6 @@ export function TableView({
       dimmed: s.status === 'sitting_out' || (!!sp?.folded && handLive) || (s.stack === 0 && !p),
       badge,
       lastAction: sp?.lastAction ?? null,
-      isDealer: s.player_id === buttonId,
       isMe,
       isWinner: won > 0,
       clock: playerClock
@@ -405,9 +408,12 @@ export function TableView({
       <div className="absolute top-[82px] left-[190px] h-[460px] w-[900px] rounded-[230px] bg-[#151617] shadow-[0_0_0_1px_#3a3c40,0_20px_50px_rgba(0,0,0,0.45)]">
         <div className="absolute inset-5 rounded-[210px] bg-[#1d7a3a]" />
         <div className="absolute inset-[52px] rounded-[178px] bg-[radial-gradient(ellipse_at_50%_40%,#1f7a3b_0%,#186a32_55%,#145a2a_100%)] shadow-[0_0_0_1px_rgba(255,255,255,0.06),inset_0_0_40px_rgba(0,0,0,0.25)]" />
-        <div className="pointer-events-none absolute inset-x-0 top-[318px] flex flex-col items-center gap-1.5" aria-hidden="true">
+        {/* centred between the pot and your cards */}
+        <div className="pointer-events-none absolute inset-x-0 top-[305px] flex flex-col items-center gap-1.5" aria-hidden="true">
+          {/* your dealer button sits between the T and the A: change BETWEEN_T_AND_A (tableView.ts) with this */}
           <div className="text-[48px] font-extrabold tracking-[0.18em] text-black/25">STACK</div>
-          <div className="text-[16px] font-medium text-white/15">No Limit Hold'em · {stakes(t)}</div>
+          {/* hidden behind your cards when you're seated (the stakes are in the header anyway) */}
+          {!me && <div className="text-[16px] font-medium text-white/15">No Limit Hold'em · {stakes(t)}</div>}
         </div>
       </div>
 
@@ -445,6 +451,20 @@ export function TableView({
           {potText}
         </motion.div>
       </div>
+
+      {/* the dealer button, on the felt in front of whoever has it; slides round as it moves */}
+      {dealerAt && (
+        <motion.div
+          className="absolute flex items-center justify-center rounded-full bg-white text-[12px] font-extrabold text-[#111827] shadow-[0_2px_6px_rgba(0,0,0,0.5)]"
+          style={{ width: DEALER_BUTTON_SIZE, height: DEALER_BUTTON_SIZE }}
+          initial={false}
+          animate={{ left: dealerAt.x - DEALER_BUTTON_SIZE / 2, top: dealerAt.y - DEALER_BUTTON_SIZE / 2 }}
+          transition={{ duration: 0.5, ease: 'easeInOut' }}
+          aria-label="Dealer button"
+        >
+          D
+        </motion.div>
+      )}
 
       {/* bets in front of players: out from the plate, then into the pot */}
       <AnimatePresence>
@@ -643,10 +663,11 @@ export function TableView({
               setDialog('sit')
             }}
           >
-            Sit down
+            {carryOn > 0 ? `Carry on with ${chips(carryOn)}` : 'Sit down'}
           </button>
           <div className="text-[14px] text-[#d1d5db]">
-            Watching · {seated.length} of {MAX_SEATS} seats taken · buy-in {chips(t.min_buy_in)}–{chips(t.max_buy_in)}
+            Watching · {seated.length} of {MAX_SEATS} seats taken ·{' '}
+            {carryOn > 0 ? `you left with ${chips(carryOn)}` : `buy-in ${chips(t.min_buy_in)}–${chips(t.max_buy_in)}`}
           </div>
         </div>
       )}
@@ -670,7 +691,28 @@ export function TableView({
         )}
       </AnimatePresence>
 
-      {dialog === 'sit' && (
+      {dialog === 'sit' && carryOn > 0 && (
+        <BuyInDialog
+          title="Carry on"
+          subtitle={
+            carryOn < t.max_buy_in
+              ? `You left with ${chips(carryOn)} · add more if you like, up to ${chips(t.max_buy_in)}`
+              : `You left with ${chips(carryOn)}`
+          }
+          min={carryOn}
+          max={Math.max(carryOn, t.max_buy_in)}
+          start={carryOn}
+          step={100}
+          chips={chips}
+          parseChips={parseChips}
+          unit={t.mode === 'real' ? '£' : ''}
+          confirmLabel={(a) => `Sit down with ${a}`}
+          pending={busy}
+          onConfirm={(total) => command({ type: 'sit', buyIn: total - carryOn }, () => setDialog(null))}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === 'sit' && carryOn === 0 && (
         <BuyInDialog
           title="Buy in"
           subtitle={`${stakes(t)} · between ${chips(t.min_buy_in)} and ${chips(t.max_buy_in)}`}

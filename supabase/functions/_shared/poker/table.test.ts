@@ -74,6 +74,11 @@ function setup(seed = 1) {
   return t
 }
 
+/** Pretend a player who has left walked away with `amount` (bought in the same, so chips still add up) */
+function leftWith(t: ReturnType<typeof setup>, id: string, amount: number) {
+  Object.assign(t.seat(id), { cashedOut: amount, boughtIn: amount })
+}
+
 function rejects(fn: () => unknown, code: string) {
   try {
     fn()
@@ -436,13 +441,70 @@ describe('leaving', () => {
     rejects(() => t.do('c', { type: 'top_up', amount: 100 }), 'not_seated')
   })
 
-  it('can sit down again later and keeps their time bank', () => {
+  it('sitting down again carries on with the chips they left with, not a rebuy', () => {
     const t = setup()
     t.sit('a', 'b', 'c')
     t.do('c', { type: 'leave' })
     t.seat('c').timeBankMs = 12_000
+    t.do('c', { type: 'sit', buyIn: 0 })
+    expect(t.seat('c')).toMatchObject({ status: 'active', stack: 2000, boughtIn: 2000, cashedOut: 0, timeBankMs: 12_000 })
+  })
+
+  it('can add more when coming back, up to the max buy-in in total; only that is new money', () => {
+    const t = setup()
+    t.sit('a', 'b', 'c')
+    t.do('c', { type: 'leave' })
+    leftWith(t, 'c', 1800)
+    rejects(() => t.do('c', { type: 'sit', buyIn: 1201 }), 'bad_buy_in') // 3001 in total
+    rejects(() => t.do('c', { type: 'sit', buyIn: -1 }), 'bad_buy_in')
+    t.do('c', { type: 'sit', buyIn: 1200 })
+    expect(t.seat('c')).toMatchObject({ stack: 3000, boughtIn: 3000, cashedOut: 0 })
+  })
+
+  it('comes back with everything they left with, even below the min or above the max buy-in', () => {
+    const t = setup()
+    t.sit('a', 'b', 'c', 'd')
+    t.do('c', { type: 'leave' })
+    t.do('d', { type: 'leave' })
+    leftWith(t, 'c', 300)
+    leftWith(t, 'd', 5000)
+    t.do('c', { type: 'sit', buyIn: 0 })
+    rejects(() => t.do('d', { type: 'sit', buyIn: 1 }), 'bad_buy_in')
+    t.do('d', { type: 'sit', buyIn: 0 })
+    expect(t.seat('c').stack).toBe(300)
+    expect(t.seat('d').stack).toBe(5000)
+  })
+
+  it('left with nothing: a normal buy-in', () => {
+    const t = setup()
+    t.sit('a', 'b', 'c')
+    t.do('c', { type: 'leave' })
+    leftWith(t, 'c', 0) // busted
+    rejects(() => t.do('c', { type: 'sit', buyIn: 0 }), 'bad_buy_in')
     t.do('c', { type: 'sit', buyIn: 1500 })
-    expect(t.seat('c')).toMatchObject({ status: 'active', stack: 1500, boughtIn: 3500, cashedOut: 2000, timeBankMs: 12_000 })
+    expect(t.seat('c')).toMatchObject({ stack: 1500, boughtIn: 1500 })
+  })
+
+  it('posts the big blind if hands were dealt while they were away, like sitting out', () => {
+    const t = setup()
+    t.sit('a', 'b', 'c', 'd')
+    t.do('d', { type: 'leave' }) // d waited for hand 2, so isn't in hand 1
+    t.foldAround()
+    t.tick(NEXT_HAND_DELAY_MS) // hand 2 dealt without d
+    t.do('d', { type: 'sit', buyIn: 0 })
+    expect(t.seat('d').owesBigBlind).toBe(true)
+    t.foldAround()
+    t.tick(NEXT_HAND_DELAY_MS)
+    const posts = t.table.hand!.engine.log.filter((l) => l.type === 'post_bb').map((l) => l.playerId)
+    expect(posts).toContain('d')
+  })
+
+  it('back before another hand is dealt: no big blind owed', () => {
+    const t = setup()
+    t.sit('a', 'b', 'c')
+    t.do('c', { type: 'leave' })
+    t.do('c', { type: 'sit', buyIn: 0 })
+    expect(t.seat('c').owesBigBlind).toBe(false)
   })
 
   it('leave after this hand', () => {
@@ -592,6 +654,7 @@ describe('random sessions', () => {
             }
             const commands: Command[] = [
               { type: 'sit', buyIn: 1500 + rand(1501) },
+              { type: 'sit', buyIn: rand(3) === 0 ? 0 : rand(1001) },
               { type: 'top_up', amount: 1 + rand(1000) },
               { type: 'sit_out', on: rand(2) === 0 },
               { type: 'leave_after_hand', on: rand(3) === 0 },

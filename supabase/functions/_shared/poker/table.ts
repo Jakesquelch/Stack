@@ -71,7 +71,7 @@ export type Seat = {
   timeBankMs: number
   /** Total bought in this session (first buy-in, re-sits and top-ups) */
   boughtIn: number
-  /** Total taken away when leaving (or at the end of the session) */
+  /** Total taken away when leaving (or at the end of the session). Put back if they sit down again */
   cashedOut: number
   /** Asked to sit out while dealt in: sits out once the hand ends */
   sitOutNextHand: boolean
@@ -80,7 +80,7 @@ export type Seat = {
   leaving: boolean
   /** Top-up made during a hand, added when it ends */
   pendingTopUp: number
-  /** Missed a hand: posts a live big blind when next dealt in */
+  /** Missed a hand (sitting out, or away after leaving with chips): posts a live big blind when next dealt in */
   owesBigBlind: boolean
 }
 
@@ -136,6 +136,10 @@ export type Context = {
 
 /** What a player can ask for. Engine actions also need the hand number and log length they saw */
 export type Command =
+  /**
+   * New money to sit down with. Back this session after leaving with chips: you carry on with those,
+   * plus this (0 or more, up to the max buy-in in total)
+   */
   | { type: 'sit'; buyIn: number }
   | { type: 'top_up'; amount: number }
   | { type: 'act'; action: Exclude<Action, { type: 'timeout' }>; handNo: number; seq: number }
@@ -294,7 +298,14 @@ function sit(t: Table, playerId: string, buyIn: number) {
   if (existing && existing.status !== 'left') throw new TableError('already_seated', "You're already sitting down")
   if (seated(t).length >= MAX_PLAYERS) throw new TableError('table_full', `The table is full (${MAX_PLAYERS} players)`)
   const { minBuyIn, maxBuyIn } = t.settings
-  if (!Number.isSafeInteger(buyIn) || buyIn < minBuyIn || buyIn > maxBuyIn) {
+  // left earlier this session with chips: carry on with them, so leaving and coming back isn't a rebuy
+  const returning = existing?.cashedOut ?? 0
+  if (returning > 0) {
+    const most = Math.max(0, maxBuyIn - returning)
+    if (!Number.isSafeInteger(buyIn) || buyIn < 0 || buyIn > most) {
+      throw new TableError('bad_buy_in', `Add between 0 and ${most}`)
+    }
+  } else if (!Number.isSafeInteger(buyIn) || buyIn < minBuyIn || buyIn > maxBuyIn) {
     throw new TableError('bad_buy_in', `Buy in for between ${minBuyIn} and ${maxBuyIn}`)
   }
 
@@ -323,8 +334,10 @@ function sit(t: Table, playerId: string, buyIn: number) {
     pendingTopUp: 0,
     owesBigBlind: false,
   }
-  // a returning player keeps their time bank (it lasts the whole session)
-  Object.assign(seat, { order, stack: buyIn, status: 'active', timeouts: 0, owesBigBlind: false })
+  // a returning player keeps their time bank (it lasts the whole session), and still owes the big blind
+  // for hands missed since leaving with chips, as if they'd sat out
+  Object.assign(seat, { order, stack: returning + buyIn, status: 'active', timeouts: 0, owesBigBlind: returning > 0 && seat.owesBigBlind })
+  seat.cashedOut -= returning
   seat.boughtIn += buyIn
   if (!existing) t.seats.push(seat)
 }
@@ -465,7 +478,10 @@ function deal(t: Table, ctx: Context): boolean {
     shuffledDeck(ctx.randomInt ?? secureRandomInt),
     { returning: players.filter((s) => s.owesBigBlind).map((s) => s.playerId) },
   )
-  for (const s of seated(t)) s.owesBigBlind = !players.includes(s)
+  // left with chips counts too: they carry on with them if they come back (see sit)
+  for (const s of t.seats) {
+    if (s.status !== 'left' || s.cashedOut > 0) s.owesBigBlind = !players.includes(s)
+  }
   t.buttonPlayer = players[button].playerId
   t.handCount++
   t.hand = { id: ctx.newId(), handNo: t.handCount, engine, clock: null, graceUsed: [], finished: false, revealed: {} }

@@ -118,6 +118,20 @@ describe('real money', () => {
     expect(toSave(t1, t2, 1, 'a')!.p_money!.buy_ins).toEqual([{ player_id: 'a', amount: 500 }])
   })
 
+  it('leaving and coming back the same session is not another buy-in', () => {
+    let t = real()
+    t = run(t, 'a', { type: 'sit', buyIn: 2000 })
+    const left = run(t, 'a', { type: 'leave' })
+    expect(toSave(t, left, 1, 'a')!.p_money!.players).toEqual([{ player_id: 'a', final_stack: 2000 }])
+    const back = run(left, 'a', { type: 'sit', buyIn: 0 })
+    const m = toSave(left, back, 2, 'a')!.p_money!
+    expect(m.buy_ins).toEqual([])
+    expect(m.players).toEqual([{ player_id: 'a', final_stack: null }])
+    // adding more on the way back: only the extra is a buy-in
+    const again = run(run(back, 'a', { type: 'leave' }), 'a', { type: 'sit', buyIn: 500 })
+    expect(toSave(back, again, 3, 'a')!.p_money!.buy_ins).toEqual([{ player_id: 'a', amount: 500 }])
+  })
+
   it('playing a hand adds no buy-ins', () => {
     let t = real()
     t = run(t, 'a', { type: 'sit', buyIn: 2000 })
