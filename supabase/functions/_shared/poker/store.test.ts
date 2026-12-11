@@ -45,7 +45,7 @@ describe('saving', () => {
 
   it('writes only the seats that changed, with the version it loaded', () => {
     const t = twoSeated()
-    const after = run(t, 'a', { type: 'sit_out_next_bb', on: true })
+    const after = run(t, 'a', { type: 'sit_out', on: true })
     const save = toSave(t, after, 3, 'a')!
     expect(save.p_version).toBe(3)
     expect(save.p_seats.map((s) => s.player_id)).toEqual(['a'])

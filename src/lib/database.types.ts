@@ -362,7 +362,6 @@ export type Database = {
           pending_top_up: number
           player_id: string
           seat_order: number
-          sit_out_next_bb: boolean
           sit_out_next_hand: boolean
           stack: number
           status: string
@@ -380,7 +379,6 @@ export type Database = {
           pending_top_up?: number
           player_id: string
           seat_order: number
-          sit_out_next_bb?: boolean
           sit_out_next_hand?: boolean
           stack: number
           status?: string
@@ -397,7 +395,6 @@ export type Database = {
           pending_top_up?: number
           player_id?: string
           seat_order?: number
-          sit_out_next_bb?: boolean
           sit_out_next_hand?: boolean
           stack?: number
           status?: string

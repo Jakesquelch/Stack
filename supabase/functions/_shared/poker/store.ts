@@ -42,7 +42,6 @@ export type SeatRow = {
   bought_in: number
   cashed_out: number
   sit_out_next_hand: boolean
-  sit_out_next_bb: boolean
   leave_after_hand: boolean
   leaving: boolean
   pending_top_up: number
@@ -170,7 +169,6 @@ function seatFromRow(r: SeatRow): Seat {
     boughtIn: r.bought_in,
     cashedOut: r.cashed_out,
     sitOutNextHand: r.sit_out_next_hand,
-    sitOutNextBigBlind: r.sit_out_next_bb,
     leaveAfterHand: r.leave_after_hand,
     leaving: r.leaving,
     pendingTopUp: r.pending_top_up,
@@ -189,7 +187,6 @@ export function seatRow(s: Seat): SeatRow {
     bought_in: s.boughtIn,
     cashed_out: s.cashedOut,
     sit_out_next_hand: s.sitOutNextHand,
-    sit_out_next_bb: s.sitOutNextBigBlind,
     leave_after_hand: s.leaveAfterHand,
     leaving: s.leaving,
     pending_top_up: s.pendingTopUp,

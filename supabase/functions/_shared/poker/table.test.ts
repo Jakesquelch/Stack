@@ -282,7 +282,7 @@ describe('sitting out and coming back', () => {
   it('sits out at once between hands, or after the hand if dealt in', () => {
     const t = setup()
     t.sit('a', 'b', 'c')
-    t.do('a', { type: 'sit_out_next_hand', on: true })
+    t.do('a', { type: 'sit_out', on: true })
     expect(t.seat('a').status).toBe('active')
     expect(t.seat('a').sitOutNextHand).toBe(true)
     t.foldAround()
@@ -294,7 +294,7 @@ describe('sitting out and coming back', () => {
   it('a returning player posts the big blind', () => {
     const t = setup()
     t.sit('a', 'b', 'c', 'd')
-    t.do('d', { type: 'sit_out_next_hand', on: true })
+    t.do('d', { type: 'sit_out', on: true })
     t.foldAround()
     t.tick(NEXT_HAND_DELAY_MS)
     expect(t.seat('d').owesBigBlind).toBe(true)
@@ -310,31 +310,59 @@ describe('sitting out and coming back', () => {
   it('coming back before a hand is missed costs nothing', () => {
     const t = setup()
     t.sit('a', 'b', 'c')
-    t.do('c', { type: 'sit_out_next_hand', on: true }) // c wasn't dealt in, so out at once
+    t.do('c', { type: 'sit_out', on: true }) // c wasn't dealt in, so out at once
     expect(t.seat('c').status).toBe('sitting_out')
     t.do('c', { type: 'back' })
     expect(t.seat('c').owesBigBlind).toBe(false)
   })
 
-  it('sit out next big blind: sits out when the big blind would reach you', () => {
+  it('stays out, hand after hand, until they come back', () => {
     const t = setup()
-    t.sit('a', 'b', 'c', 'd')
+    t.sit('a', 'b', 'c')
+    t.do('c', { type: 'sit_out', on: true })
+    for (let i = 0; i < 3; i++) {
+      t.foldAround()
+      t.tick(NEXT_HAND_DELAY_MS)
+      expect(t.seat('c').status).toBe('sitting_out')
+      expect(t.dealt()).not.toContain('c')
+    }
+    t.do('c', { type: 'back' })
     t.foldAround()
     t.tick(NEXT_HAND_DELAY_MS)
-    // whoever is under the gun now would be the big blind... two hands later, so flag the next big blind instead
-    const e = t.table.hand!.engine
-    const nextBb = e.players[(e.bigBlindSeat + 1) % e.players.length].id
-    t.do(nextBb, { type: 'sit_out_next_bb', on: true })
+    expect(t.dealt()).toContain('c')
+  })
+
+  it('pays no blinds while sitting out', () => {
+    const t = setup()
+    t.sit('a', 'b', 'c')
+    t.do('c', { type: 'sit_out', on: true })
     t.foldAround()
     t.tick(NEXT_HAND_DELAY_MS)
-    expect(t.seat(nextBb).status).toBe('sitting_out')
-    expect(t.dealt()).not.toContain(nextBb)
+    expect(t.seat('c').status).toBe('sitting_out')
+    const stack = t.seat('c').stack
+    for (let i = 0; i < 4; i++) {
+      t.foldAround()
+      t.tick(NEXT_HAND_DELAY_MS)
+    }
+    expect(t.seat('c').stack).toBe(stack)
+  })
+
+  it('can change their mind before the hand ends', () => {
+    const t = setup()
+    t.sit('a', 'b', 'c')
+    t.do('a', { type: 'sit_out', on: true })
+    expect(t.seat('a').sitOutNextHand).toBe(true)
+    t.do('a', { type: 'sit_out', on: false })
+    t.foldAround()
+    t.tick(NEXT_HAND_DELAY_MS)
+    expect(t.seat('a').status).toBe('active')
+    expect(t.dealt()).toContain('a')
   })
 
   it("can't come back with no chips", () => {
     const t = setup()
     t.sit('a', 'b')
-    t.do('a', { type: 'sit_out_next_hand', on: true })
+    t.do('a', { type: 'sit_out', on: true })
     t.table.seats[0].stack = 0 // pretend a lost everything
     rejects(() => t.do('a', { type: 'back' }), 'no_chips')
   })
@@ -565,8 +593,7 @@ describe('random sessions', () => {
             const commands: Command[] = [
               { type: 'sit', buyIn: 1500 + rand(1501) },
               { type: 'top_up', amount: 1 + rand(1000) },
-              { type: 'sit_out_next_hand', on: rand(2) === 0 },
-              { type: 'sit_out_next_bb', on: rand(2) === 0 },
+              { type: 'sit_out', on: rand(2) === 0 },
               { type: 'leave_after_hand', on: rand(3) === 0 },
               { type: 'back' },
               { type: 'leave' },

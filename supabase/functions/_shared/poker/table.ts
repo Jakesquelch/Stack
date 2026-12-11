@@ -73,8 +73,8 @@ export type Seat = {
   boughtIn: number
   /** Total taken away when leaving (or at the end of the session) */
   cashedOut: number
+  /** Asked to sit out while dealt in: sits out once the hand ends */
   sitOutNextHand: boolean
-  sitOutNextBigBlind: boolean
   leaveAfterHand: boolean
   /** Left mid-hand: folds on their turn, cashed out when the hand ends */
   leaving: boolean
@@ -140,8 +140,8 @@ export type Command =
   | { type: 'top_up'; amount: number }
   | { type: 'act'; action: Exclude<Action, { type: 'timeout' }>; handNo: number; seq: number }
   | { type: 'tick' }
-  | { type: 'sit_out_next_hand'; on: boolean }
-  | { type: 'sit_out_next_bb'; on: boolean }
+  /** Sit out until you come back (`back`). Dealt in: once the hand ends. Off cancels that */
+  | { type: 'sit_out'; on: boolean }
   | { type: 'leave_after_hand'; on: boolean }
   | { type: 'back' }
   | { type: 'leave' }
@@ -257,17 +257,13 @@ function run(t: Table, playerId: string, c: Command, ctx: Context) {
       return
     }
 
-    case 'sit_out_next_hand':
+    case 'sit_out':
       if (c.on && !dealtIn(t, playerId)) {
         seat.status = 'sitting_out'
         seat.sitOutNextHand = false
       } else {
         seat.sitOutNextHand = c.on
       }
-      return
-
-    case 'sit_out_next_bb':
-      seat.sitOutNextBigBlind = c.on
       return
 
     case 'leave_after_hand':
@@ -280,7 +276,6 @@ function run(t: Table, playerId: string, c: Command, ctx: Context) {
       seat.status = 'active'
       seat.timeouts = 0
       seat.sitOutNextHand = false
-      seat.sitOutNextBigBlind = false
       return
 
     case 'leave':
@@ -323,7 +318,6 @@ function sit(t: Table, playerId: string, buyIn: number) {
     boughtIn: 0,
     cashedOut: 0,
     sitOutNextHand: false,
-    sitOutNextBigBlind: false,
     leaveAfterHand: false,
     leaving: false,
     pendingTopUp: 0,
@@ -456,36 +450,27 @@ function deal(t: Table, ctx: Context): boolean {
   }
 
   const ring = [...t.seats].sort((a, b) => a.order - b.order)
-  for (;;) {
-    const players = ring.filter((s) => s.status === 'active' && s.stack > 0)
-    if (players.length < 2) return false
+  const players = ring.filter((s) => s.status === 'active' && s.stack > 0)
+  if (players.length < 2) return false
 
-    // button: next player clockwise from the last button
-    const last = ring.find((s) => s.playerId === t.buttonPlayer)
-    let button = last ? players.findIndex((s) => s.order > last.order) : 0
-    if (button === -1) button = 0
-    const n = players.length
-    const bigBlind = players[n === 2 ? (button + 1) % n : (button + 2) % n]
-    if (bigBlind.sitOutNextBigBlind) {
-      bigBlind.status = 'sitting_out'
-      bigBlind.sitOutNextBigBlind = false
-      continue
-    }
+  // button: next player clockwise from the last button
+  const last = ring.find((s) => s.playerId === t.buttonPlayer)
+  let button = last ? players.findIndex((s) => s.order > last.order) : 0
+  if (button === -1) button = 0
 
-    const engine = startHand(
-      { smallBlind: t.settings.smallBlind, bigBlind: t.settings.bigBlind },
-      players.map((s) => ({ id: s.playerId, stack: s.stack })),
-      button,
-      shuffledDeck(ctx.randomInt ?? secureRandomInt),
-      { returning: players.filter((s) => s.owesBigBlind).map((s) => s.playerId) },
-    )
-    for (const s of seated(t)) s.owesBigBlind = !players.includes(s)
-    t.buttonPlayer = players[button].playerId
-    t.handCount++
-    t.hand = { id: ctx.newId(), handNo: t.handCount, engine, clock: null, graceUsed: [], finished: false, revealed: {} }
-    syncStacks(t)
-    return true
-  }
+  const engine = startHand(
+    { smallBlind: t.settings.smallBlind, bigBlind: t.settings.bigBlind },
+    players.map((s) => ({ id: s.playerId, stack: s.stack })),
+    button,
+    shuffledDeck(ctx.randomInt ?? secureRandomInt),
+    { returning: players.filter((s) => s.owesBigBlind).map((s) => s.playerId) },
+  )
+  for (const s of seated(t)) s.owesBigBlind = !players.includes(s)
+  t.buttonPlayer = players[button].playerId
+  t.handCount++
+  t.hand = { id: ctx.newId(), handNo: t.handCount, engine, clock: null, graceUsed: [], finished: false, revealed: {} }
+  syncStacks(t)
+  return true
 }
 
 function close(t: Table) {
@@ -502,7 +487,6 @@ function cashOut(s: Seat) {
     pendingTopUp: 0,
     status: 'left',
     sitOutNextHand: false,
-    sitOutNextBigBlind: false,
     leaveAfterHand: false,
     leaving: false,
     owesBigBlind: false,

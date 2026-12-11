@@ -17,6 +17,9 @@ import { BetChip, NamePlate, PayoutChips, type PlateInfo } from './NamePlate'
 import { CardSpace, FlipCard } from './PlayingCard'
 
 const MAX_SEATS = 9
+/** The options drawer's buttons (Sit out, Top up) */
+const DRAWER_BUTTON =
+  'min-h-11 cursor-pointer rounded-lg border border-[#44474c] bg-[#1b1c1e] px-[18px] text-[15px] font-semibold disabled:cursor-default disabled:opacity-50'
 /** Where the dealer sits (cards fly from here) and where the pot is */
 const DEALER: Point = { x: 640, y: 300 }
 const POT: Point = { x: 640, y: 367 }
@@ -46,7 +49,6 @@ export type SeatInfo = Pick<
   | 'cashed_out'
   | 'pending_top_up'
   | 'sit_out_next_hand'
-  | 'sit_out_next_bb'
   | 'leave_after_hand'
   | 'leaving'
 >
@@ -592,27 +594,28 @@ export function TableView({
                 exit={{ y: 68 }}
                 transition={{ duration: 0.25, ease: 'easeOut' }}
               >
-                {(
-                  [
-                    ['sit_out_next_hand', 'Sit out next hand', me.sit_out_next_hand],
-                    ['sit_out_next_bb', 'Sit out next big blind', me.sit_out_next_bb],
-                    ['leave_after_hand', 'Leave after this hand', me.leave_after_hand],
-                  ] as const
-                ).map(([type, label, on]) => (
-                  <label key={type} className="flex min-h-11 cursor-pointer items-center gap-3 text-[16px]">
-                    <input
-                      type="checkbox"
-                      checked={on}
-                      disabled={busy}
-                      onChange={() => command({ type, on: !on })}
-                      className="m-0 h-[22px] w-[22px] accent-[#e9c46a]"
-                    />
-                    {label}
-                  </label>
-                ))}
-                <span className="text-[13px] text-[#c4c7cc]">You'll post the big blind when you come back</span>
+                {me.status !== 'sitting_out' && (
+                  <button
+                    className={`${DRAWER_BUTTON} ${me.sit_out_next_hand ? 'border-[#e9c46a] text-[#e9c46a]' : ''}`}
+                    aria-pressed={me.sit_out_next_hand}
+                    disabled={busy}
+                    onClick={() => command({ type: 'sit_out', on: !me.sit_out_next_hand })}
+                  >
+                    {me.sit_out_next_hand ? 'Sitting out after this hand' : 'Sit out'}
+                  </button>
+                )}
+                <label className="flex min-h-11 cursor-pointer items-center gap-3 text-[16px]">
+                  <input
+                    type="checkbox"
+                    checked={me.leave_after_hand}
+                    disabled={busy}
+                    onChange={() => command({ type: 'leave_after_hand', on: !me.leave_after_hand })}
+                    className="m-0 h-[22px] w-[22px] accent-[#e9c46a]"
+                  />
+                  Leave after this hand
+                </label>
                 <button
-                  className="ml-auto min-h-11 cursor-pointer rounded-lg border border-[#44474c] bg-[#1b1c1e] px-[18px] text-[15px] font-semibold disabled:opacity-50"
+                  className={`ml-auto ${DRAWER_BUTTON}`}
                   disabled={maxTopUp <= 0}
                   onClick={() => setDialog('top_up')}
                 >
