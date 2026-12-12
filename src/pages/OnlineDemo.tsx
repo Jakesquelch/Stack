@@ -18,7 +18,7 @@ import {
 } from '../../supabase/functions/_shared/poker/table.ts'
 import { TableView } from '../components/online/TableView'
 import { usePlayerNames } from '../lib/api'
-import { PokerCommandError } from '../lib/online'
+import { type PublicHand, PokerCommandError } from '../lib/online'
 
 const BOTS = [
   { id: 'demo-alice', name: 'Alice' },
@@ -74,6 +74,9 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
   const [mode, setMode] = useState<Mode>('real')
   const [table, setTable] = useState(() => freshTable(myPlayerId, 3, 'real'))
   const [game, setGame] = useState(0)
+  const [startedAt, setStartedAt] = useState(() => new Date().toISOString())
+  // finished hands, newest first, for the hand history (the real table reads them from the database)
+  const [finished, setFinished] = useState<PublicHand[]>([])
   const latest = useRef(table)
   useEffect(() => {
     latest.current = table
@@ -84,6 +87,8 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
       const next = apply(latest.current, player, command, ctx())
       latest.current = next
       setTable(next)
+      const h = next.hand
+      if (h?.finished) setFinished((f) => [publicHand(h), ...f.filter((x) => x.handNo !== h.handNo)])
     } catch (e) {
       if (player === myPlayerId) throw e
     }
@@ -131,13 +136,15 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
     const t = freshTable(myPlayerId, bots, money)
     latest.current = t
     setTable(t)
+    setFinished([])
+    setStartedAt(new Date().toISOString())
     setGame((g) => g + 1)
   }
 
   return (
     <TableView
       key={game}
-      table={tableRow(table)}
+      table={{ ...tableRow(table), created_at: startedAt }}
       seats={table.seats.map(seatRow)}
       hand={hand}
       myPlayerId={myPlayerId}
@@ -154,9 +161,10 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
         }
       }}
       onBack={() => navigate('/online')}
+      history={{ hands: finished, hasMore: false, loading: false, failed: false, loadMore: () => {} }}
       extra={
-        // folds away so it doesn't cover the seat on the right
-        <details className="group absolute top-[64px] right-3 z-[12] w-[180px] rounded-xl border border-[#3a3c40] bg-[#141516]/90 p-3 text-[13px]">
+        // folds away so it doesn't cover the seat on the left (on the right it would cover the game settings panel)
+        <details className="group absolute top-[64px] left-3 z-[12] w-[180px] rounded-xl border border-[#3a3c40] bg-[#141516]/90 p-3 text-[13px]">
           <summary className="cursor-pointer font-bold text-[#f6d27a] group-open:mb-2">Demo table</summary>
           <div className="flex flex-col gap-2">
             <label className="flex flex-col gap-1">

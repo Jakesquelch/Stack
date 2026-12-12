@@ -27,6 +27,7 @@ const MAX_ATTEMPTS = 4
 
 const COMMANDS = new Set([
   'sit', 'top_up', 'act', 'tick', 'sit_out', 'leave_after_hand', 'back', 'leave', 'end_session', 'show',
+  'side_games', 'auto_show',
 ])
 
 const cors = {

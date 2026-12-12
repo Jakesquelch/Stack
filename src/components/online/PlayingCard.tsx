@@ -3,9 +3,11 @@ import { useState } from 'react'
 import { cardFace } from '../../lib/tableView'
 
 const CARD_SIZES = {
-  board: { w: 76, h: 106, rank: 34, small: 20, big: 56 },
-  mine: { w: 84, h: 118, rank: 38, small: 22, big: 62 },
-  shown: { w: 50, h: 70, rank: 22, small: 13, big: 34 },
+  board: { w: 76, h: 106, rank: 34, small: 20, big: 56, pad: [5, 7] },
+  mine: { w: 84, h: 118, rank: 38, small: 22, big: 62, pad: [5, 7] },
+  shown: { w: 50, h: 70, rank: 22, small: 13, big: 34, pad: [5, 7] },
+  /** The game settings panel's hand pictures */
+  mini: { w: 40, h: 56, rank: 18, small: 11, big: 26, pad: [3, 4] },
 }
 export type CardSize = keyof typeof CARD_SIZES
 
@@ -19,10 +21,10 @@ export function PlayingCard({ card, size = 'board' }: { card: string; size?: Car
     <div
       role="img"
       aria-label={face.label}
-      className="relative h-full w-full overflow-hidden rounded-lg bg-[#fdfdfb]"
+      className={`relative h-full w-full overflow-hidden bg-[#fdfdfb] ${size === 'mini' ? 'rounded-[5px]' : 'rounded-lg'}`}
       style={{ color: face.red ? '#c0262d' : '#111827' }}
     >
-      <div className="absolute top-[5px] left-[7px] flex flex-col items-center leading-none" aria-hidden="true">
+      <div className="absolute flex flex-col items-center leading-none" style={{ top: s.pad[0], left: s.pad[1] }} aria-hidden="true">
         <span className="font-extrabold tracking-[-0.04em]" style={{ fontSize: s.rank }}>
           {face.rank}
         </span>
@@ -121,4 +123,22 @@ export function FlipCard({
 /** An empty spot on the board */
 export function CardSpace() {
   return <div aria-hidden="true" className="h-[106px] w-[76px] shrink-0 rounded-lg bg-black/15" />
+}
+
+/** A board as small pictures: dealt cards face up, the rest as empty spots */
+export function MiniBoard({ cards }: { cards: string[] }) {
+  const s = CARD_SIZES.mini
+  return (
+    <div className="flex gap-1">
+      {Array.from({ length: 5 }, (_, i) =>
+        cards[i] ? (
+          <div key={i} className="shrink-0 shadow-[0_2px_5px_rgba(0,0,0,0.35)]" style={{ width: s.w, height: s.h }}>
+            <PlayingCard card={cards[i]} size="mini" />
+          </div>
+        ) : (
+          <div key={i} aria-hidden="true" className="shrink-0 rounded-[5px] border border-dashed border-[#3a3c40]" style={{ width: s.w, height: s.h }} />
+        ),
+      )}
+    </div>
+  )
 }

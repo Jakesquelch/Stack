@@ -15,6 +15,8 @@ export type Beat =
   | { kind: 'board'; street: Exclude<Street, 'preflop'>; runout: boolean }
   | { kind: 'showdown' }
   | { kind: 'payout' }
+  /** The mini games pay out (a 7-2 bounty, or the dice game's loser paying everyone) */
+  | { kind: 'side' }
 
 const STREETS: Street[] = ['preflop', 'flop', 'turn', 'river']
 const BOARD_SIZE = { preflop: 0, flop: 3, turn: 4, river: 5 }
@@ -46,6 +48,7 @@ export function beats(hand: PublicHand): Beat[] {
     if (!swept) out.push({ kind: 'sweep' })
     if (!hand.result.uncontested) out.push({ kind: 'showdown' })
     out.push({ kind: 'payout' })
+    if ((hand.side ?? []).some((e) => e.type !== 'dice')) out.push({ kind: 'side' })
   }
   return out
 }
@@ -67,6 +70,8 @@ export function beatDuration(beat: Beat, players: number): number {
       return 1400
     case 'payout':
       return 1600
+    case 'side':
+      return 2500
   }
 }
 
@@ -94,6 +99,8 @@ export type Scene = {
   street: Street
   showdown: boolean
   paidOut: boolean
+  /** The mini games have paid out */
+  sidePaid: boolean
 }
 
 function actionLabel(e: LogEntry, chips: (n: number) => string): { label: string; tone: Tone } | null {
@@ -139,7 +146,7 @@ export function sceneAt(hand: PublicHand, count: number, chips: (n: number) => s
       won: 0,
     }
   }
-  const scene: Scene = { dealt: false, players, pot: 0, board: [], street: 'preflop', showdown: false, paidOut: false }
+  const scene: Scene = { dealt: false, players, pot: 0, board: [], street: 'preflop', showdown: false, paidOut: false, sidePaid: false }
 
   for (const beat of all.slice(0, count)) {
     switch (beat.kind) {
@@ -187,6 +194,17 @@ export function sceneAt(hand: PublicHand, count: number, chips: (n: number) => s
           players[id].won = won
         }
         scene.pot = 0
+        break
+      case 'side':
+        scene.sidePaid = true
+        for (const e of hand.side) {
+          if (e.type === 'dice') continue
+          for (const p of e.payments) {
+            // only what came from their stack: the short part was added to their buy-in
+            if (players[p.from]) players[p.from].stack -= p.amount - p.short
+            if (players[p.to]) players[p.to].stack += p.amount
+          }
+        }
         break
     }
   }

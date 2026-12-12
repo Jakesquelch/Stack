@@ -1,6 +1,6 @@
 // Online poker: reading the table, live updates, heartbeats, clock correction and sending commands.
 // The server (supabase/functions/poker) makes every change; this file only reads and asks.
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PublicHand } from '../../supabase/functions/_shared/poker/table.ts'
 import type { Tables } from './database.types'
@@ -125,6 +125,46 @@ export function useTable(tableId: string) {
   }, [tableId, queryClient])
 
   return { table, seats, hand }
+}
+
+/** How many finished hands the hand history loads at a time */
+export const HISTORY_PAGE = 10
+
+/** Finished hands for the hand history, newest first, a page at a time (see TableView's `history`) */
+export type HandHistory = { hands: PublicHand[]; hasMore: boolean; loading: boolean; failed: boolean; loadMore: () => void }
+
+/**
+ * The table's finished hands, newest first. `latestFinished` is the newest finished hand number the
+ * table knows of: when it changes the history starts again from the top, so a hand appears as it ends.
+ */
+export function useHandHistory(tableId: string, latestFinished: number | null): HandHistory {
+  const q = useInfiniteQuery({
+    queryKey: ['online', tableId, 'history', latestFinished],
+    enabled: latestFinished !== null,
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }) =>
+      (
+        must(
+          await supabase
+            .from('online_hands')
+            .select('state')
+            .eq('table_id', tableId)
+            .eq('finished', true)
+            .order('hand_no', { ascending: false })
+            .range(pageParam, pageParam + HISTORY_PAGE - 1),
+        ) as { state: PublicHand }[]
+      ).map((r) => r.state),
+    getNextPageParam: (last, pages) => (last.length < HISTORY_PAGE ? undefined : pages.length * HISTORY_PAGE),
+    // finished hands never change
+    staleTime: Infinity,
+  })
+  return {
+    hands: q.data?.pages.flat() ?? [],
+    hasMore: !!q.hasNextPage,
+    loading: q.isFetching,
+    failed: q.isError,
+    loadMore: () => void q.fetchNextPage(),
+  }
 }
 
 /** My two cards for a hand (null if I'm not in it) */

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { betPosition, cardFace, clampBet, betBox, clockInfo, DEALER_BUTTON_SIZE, dealerPosition, handLog, mmss, presets, seatPositions } from './tableView'
+import {
+  betPosition, cardFace, clampBet, betBox, clockInfo, DEALER_BUTTON_SIZE, dealerPosition, diceRow, dieAtPlate, dieSlot, DIE_SIZE, durationText, handLog, mmss,
+  nitView, presets, seatPositions, sideAnnouncements, sidePaidOut, sidePayments, signed, standings, taken,
+} from './tableView'
 
 describe('seat positions', () => {
   it('puts the viewer at the bottom centre and goes clockwise (left, then top)', () => {
@@ -159,5 +162,137 @@ describe('hand log', () => {
     } as never
     const lines = handLog(hand, (id) => id.toUpperCase(), String).map((l) => l.text + (l.amount ? ` ${l.amount}` : ''))
     expect(lines.slice(-3)).toEqual(['B wins 20', 'B shows K♣', 'A shows 7♦ 2♣'])
+  })
+})
+
+describe('mini games in the log and on the table', () => {
+  const sevenTwo = {
+    type: 'seven_two' as const,
+    winner: 'a',
+    cards: ['7h', '2c'],
+    payments: [
+      { from: 'b', to: 'a', amount: 50, short: 0 },
+      { from: 'c', to: 'a', amount: 50, short: 20 },
+    ],
+  }
+
+  it('logs dice won, bounties and anything added to a buy-in', () => {
+    const hand = {
+      board: [],
+      log: [],
+      players: [],
+      result: null,
+      side: [{ type: 'dice', playerId: 'a' }, sevenTwo],
+    } as never
+    const lines = handLog(hand, (id) => id.toUpperCase(), String).map((l) => l.text + (l.amount ? ` ${l.amount}` : ''))
+    expect(lines).toEqual(['A wins a dice', '7-2 game  A wins with 7♥ 2♣', 'B pays A 50', 'C pays A 50', "20 of it added to C's buy-in"])
+  })
+
+  it('announces what was paid, skipping dice', () => {
+    const lost = { type: 'nit_lost' as const, loser: 'b', players: ['a', 'b'], dice: ['a'], payments: [{ from: 'b', to: 'a', amount: 50, short: 0 }] }
+    expect(sideAnnouncements([{ type: 'dice', playerId: 'a' }, sevenTwo, lost], (id) => id.toUpperCase(), (n) => `${n}p`)).toEqual([
+      { title: '7-2! A wins with 7♥ 2♣', detail: 'Everyone in the hand pays them 50p. C was 20p short: added to their buy-in.' },
+      { title: 'Dice game over: B loses', detail: 'B pays everyone else 50p.' },
+    ])
+  })
+
+  it("adds up a payer's shortfall into one line", () => {
+    const lost = {
+      type: 'nit_lost' as const,
+      loser: 'b',
+      players: ['a', 'b', 'c', 'd'],
+      dice: ['a', 'c', 'd'],
+      payments: ['a', 'c', 'd'].map((to) => ({ from: 'b', to, amount: 50, short: to === 'a' ? 20 : 50 })),
+    }
+    expect(sideAnnouncements([lost], (id) => id.toUpperCase(), (n) => `${n}p`)[0].detail).toBe(
+      'B pays everyone else 50p. B was 120p short: added to their buy-in.',
+    )
+    expect(sidePaidOut([lost])).toEqual(new Map([['b', 150]]))
+    expect(sidePayments([{ type: 'dice', playerId: 'a' }, lost])).toHaveLength(3)
+  })
+
+  it('shows dice won this hand only once the pot has been paid, and a finished round until the next hand', () => {
+    const table = { nit_game: true, nit_round: { players: ['a', 'b', 'c'], dice: ['a', 'b'] } }
+    const hand = { side: [{ type: 'dice' as const, playerId: 'b' }] }
+    expect(nitView(table, hand, false, 3)).toEqual({ count: 2, holders: ['a'] })
+    expect(nitView(table, hand, true, 3)).toEqual({ count: 2, holders: ['a', 'b'] })
+
+    const ended = { nit_game: true, nit_round: null }
+    const lostHand = {
+      side: [
+        { type: 'dice' as const, playerId: 'b' },
+        { type: 'nit_lost' as const, loser: 'c', players: ['a', 'b', 'c'], dice: ['a', 'b'], payments: [] },
+      ],
+    }
+    expect(nitView(ended, lostHand, false, 3)).toEqual({ count: 2, holders: ['a'] })
+    expect(nitView(ended, lostHand, true, 3)).toEqual({ count: 2, holders: ['a', 'b'] })
+    // between rounds: dice for the players ready to play
+    expect(nitView(ended, { side: [] }, true, 4)).toEqual({ count: 3, holders: [] })
+    expect(nitView({ nit_game: false, nit_round: null }, null, false, 4)).toBeNull()
+  })
+
+  it('lays the dice in a row, and on the corner of a plate', () => {
+    expect([0, 1, 2].map((i) => dieSlot(i, 3, { x: 640, y: 96 }).x)).toEqual([610, 640, 670])
+    expect(dieAtPlate({ x: 100, y: 200 })).toEqual({ x: 188, y: 218 })
+  })
+
+  it('keeps the dice clear of plates, cards, bets, the board and the dealer button, for 2 to 9 players', () => {
+    for (let n = 2; n <= 9; n++) {
+      for (const seated of [true, false]) {
+        const spots = seatPositions(n, seated)
+        const row = diceRow(n - 1, spots, seated)
+        const blocked = taken(spots, seated)
+        spots.forEach((_, i) => {
+          const d = dealerPosition(spots, i, seated)
+          blocked.push([d.x - 13, d.y - 13, d.x + 13, d.y + 13])
+        })
+        for (let i = 0; i < n - 1; i++) {
+          const d = dieSlot(i, n - 1, row)
+          const box = [d.x - DIE_SIZE / 2, d.y - DIE_SIZE / 2, d.x + DIE_SIZE / 2, d.y + DIE_SIZE / 2]
+          for (const b of blocked) {
+            const apart = box[2] <= b[0] || b[2] <= box[0] || box[3] <= b[1] || b[3] <= box[1]
+            expect(apart, `${n} players${seated ? '' : ' (watching)'}, dice ${i}`).toBe(true)
+          }
+        }
+        // where it can, the row sits along the top rail
+        if (n <= 7) expect(row.y, `${n} players`).toBe(96)
+      }
+    }
+  })
+
+})
+
+describe('the session', () => {
+  it('times the session', () => {
+    expect(durationText(0)).toBe('0:00')
+    expect(durationText(125)).toBe('2:05')
+    expect(durationText(3725)).toBe('1:02:05')
+  })
+
+  it('ranks players by how much they are up, counting chips in the pot and what they left with', () => {
+    const seat = (player_id: string, x: Partial<{ status: string; stack: number; bought_in: number; cashed_out: number; pending_top_up: number }>) => ({
+      player_id,
+      status: 'active',
+      stack: 0,
+      bought_in: 2000,
+      cashed_out: 0,
+      pending_top_up: 0,
+      ...x,
+    })
+    const rows = standings(
+      [
+        seat('a', { stack: 1500 }),
+        seat('b', { stack: 2400, pending_top_up: 500, bought_in: 2500 }),
+        seat('c', { status: 'left', stack: 0, cashed_out: 2600 }),
+        seat('w', { bought_in: 0 }), // never bought in: not listed
+      ],
+      { finished: false, players: [{ id: 'a', totalBet: 200 }] } as never,
+    )
+    expect(rows).toEqual([
+      { playerId: 'c', boughtIn: 2000, holding: 2600, net: 600, left: true },
+      { playerId: 'b', boughtIn: 2500, holding: 2900, net: 400, left: false },
+      { playerId: 'a', boughtIn: 2000, holding: 1700, net: -300, left: false },
+    ])
+    expect([600, -300, 0].map((n) => signed(n, String))).toEqual(['+600', '−300', '0'])
   })
 })

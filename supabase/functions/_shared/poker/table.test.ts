@@ -11,8 +11,11 @@ import {
   nextDeadline,
   publicHand,
   results,
+  SIDE_GAME_EXTRA_MS,
+  SIDE_GAME_STAKE,
   STANDARD_SETTINGS,
   TableError,
+  isSevenTwoOffsuit,
 } from './table.ts'
 import { seededRandom } from './testing.ts'
 
@@ -627,6 +630,295 @@ describe('showing your cards after the hand', () => {
   })
 })
 
+describe('mini games', () => {
+  /** Seats everyone and deals them all into the first hand, with the mini games given switched on */
+  function table(players: string[], games: { nit?: boolean; sevenTwo?: boolean }) {
+    const t = setup()
+    // hold the first deal back until everyone has sat down
+    t.table.nextHandAt = t.clock.now + 1000
+    t.sit(...players)
+    t.do(players[0], { type: 'side_games', ...games })
+    t.tick(1000)
+    return t
+  }
+  /** Everyone else folds to `id` (who checks or calls), so they win the hand */
+  function winHand(t: ReturnType<typeof setup>, id: string) {
+    while (t.toAct()) {
+      const actor = t.toAct()!
+      if (actor !== id) t.act(actor, { type: 'fold' })
+      else t.act(actor, legalActions(t.table.hand!.engine)!.canCheck ? { type: 'check' } : { type: 'call' })
+    }
+  }
+  const giveCards = (t: ReturnType<typeof setup>, id: string, hole: string[]) => {
+    const p = t.table.hand!.engine.players.find((x) => x.id === id)!
+    // swap with whoever has those cards, so the deck still has each card once
+    for (const [i, card] of hole.entries()) {
+      for (const other of t.table.hand!.engine.players) {
+        const j = other.hole.indexOf(card)
+        if (j >= 0) other.hole[j] = p.hole[i]
+      }
+      const k = t.table.hand!.engine.deck.indexOf(card)
+      if (k >= 0) t.table.hand!.engine.deck[k] = p.hole[i]
+      p.hole[i] = card
+    }
+  }
+  const stacks = (t: ReturnType<typeof setup>) => Object.fromEntries(t.table.seats.map((s) => [s.playerId, s.stack]))
+  const chipsOk = (t: ReturnType<typeof setup>) => expect(results(t.table).reduce((sum, r) => sum + r.net, 0)).toBe(0)
+
+  it('knows 7-2 offsuit', () => {
+    expect(isSevenTwoOffsuit(['7h', '2c'])).toBe(true)
+    expect(isSevenTwoOffsuit(['2d', '7s'])).toBe(true)
+    expect(isSevenTwoOffsuit(['7h', '2h'])).toBe(false)
+    expect(isSevenTwoOffsuit(['7h', '3c'])).toBe(false)
+  })
+
+  it('7-2: winning with 7-2 offsuit makes everyone else dealt in pay, and turns the cards over', () => {
+    const t = table(['a', 'b', 'c'], { sevenTwo: true })
+    giveCards(t, 'b', ['7h', '2c'])
+    winHand(t, 'b')
+    const h = t.table.hand!
+    expect(h.side).toEqual([
+      {
+        type: 'seven_two',
+        winner: 'b',
+        cards: ['7h', '2c'],
+        payments: ['a', 'c'].map((from) => ({ from, to: 'b', amount: SIDE_GAME_STAKE, short: 0 })),
+      },
+    ])
+    expect(publicHand(h).revealed.b).toEqual(['7h', '2c'])
+    // the hand's stacks (pot paid out), then the bounty
+    const engineStack = (id: string) => h.engine.players.find((p) => p.id === id)!.stack
+    expect(stacks(t)).toEqual({ a: engineStack('a') - SIDE_GAME_STAKE, b: engineStack('b') + 2 * SIDE_GAME_STAKE, c: engineStack('c') - SIDE_GAME_STAKE })
+    chipsOk(t)
+  })
+
+  it('7-2: suited, or off, pays nothing', () => {
+    const t = table(['a', 'b'], { sevenTwo: true })
+    giveCards(t, 'a', ['7h', '2h'])
+    winHand(t, 'a')
+    expect(t.table.hand!.side).toEqual([])
+
+    const off = table(['a', 'b'], {})
+    giveCards(off, 'a', ['7h', '2c'])
+    winHand(off, 'a')
+    expect(off.table.hand!.side).toEqual([])
+  })
+
+  it('a short payer pays what they have, and the rest is added to their buy-in', () => {
+    const t = table(['a', 'b'], { sevenTwo: true })
+    giveCards(t, 'a', ['7h', '2c'])
+    // b has only 30 behind (the rest set aside, so chips still add up), then folds
+    const b = t.table.hand!.engine.players.find((p) => p.id === 'b')!
+    t.seat('b').cashedOut += b.stack - 30
+    t.table.hand!.engine.chipsAtStart -= b.stack - 30
+    b.stack = 30
+    winHand(t, 'a')
+    expect(t.seat('b').stack).toBe(0)
+    expect(t.table.hand!.side[0]).toMatchObject({ type: 'seven_two', payments: [{ from: 'b', to: 'a', amount: SIDE_GAME_STAKE, short: 20 }] })
+    expect(t.seat('b').boughtIn).toBe(2000 + 20)
+    chipsOk(t)
+  })
+
+  it('nit game: one dice fewer than players; the last without one pays everyone else', () => {
+    const t = table(['a', 'b', 'c', 'd'], { nit: true })
+    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c', 'd'], dice: [] })
+
+    winHand(t, 'b')
+    expect(t.table.hand!.side).toEqual([{ type: 'dice', playerId: 'b' }])
+    expect(t.table.nitRound!.dice).toEqual(['b'])
+
+    // winning again with a dice already gets nothing
+    t.tick(NEXT_HAND_DELAY_MS)
+    winHand(t, 'b')
+    expect(t.table.hand!.side).toEqual([])
+
+    t.tick(NEXT_HAND_DELAY_MS)
+    winHand(t, 'd')
+    expect(t.table.nitRound!.dice).toEqual(['b', 'd'])
+
+    t.tick(NEXT_HAND_DELAY_MS)
+    const before = stacks(t)
+    winHand(t, 'a')
+    const h = t.table.hand!
+    expect(h.side).toEqual([
+      { type: 'dice', playerId: 'a' },
+      {
+        type: 'nit_lost',
+        loser: 'c',
+        players: ['a', 'b', 'c', 'd'],
+        dice: ['b', 'd', 'a'],
+        payments: ['a', 'b', 'd'].map((to) => ({ from: 'c', to, amount: SIDE_GAME_STAKE, short: 0 })),
+      },
+    ])
+    const lost = h.engine.players.find((p) => p.id === 'c')!.totalBet
+    expect(stacks(t).c).toBe(before.c - lost - 3 * SIDE_GAME_STAKE)
+    expect(t.table.nitRound).toBeNull()
+    // a longer pause, to read who pays whom
+    expect(t.table.nextHandAt! - t.clock.now).toBe(NEXT_HAND_DELAY_MS + SIDE_GAME_EXTRA_MS)
+    chipsOk(t)
+
+    // the next hand starts a new round
+    t.tick(NEXT_HAND_DELAY_MS + SIDE_GAME_EXTRA_MS)
+    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c', 'd'], dice: [] })
+  })
+
+  it('nit game: players who leave drop out of the round, and newcomers wait for the next one', () => {
+    const t = table(['a', 'b', 'c'], { nit: true })
+    winHand(t, 'a')
+    t.do('c', { type: 'leave' })
+    t.sit('d')
+    t.tick(NEXT_HAND_DELAY_MS)
+    // a and b left in the round: a has the only dice, so b loses when the hand ends, whoever wins
+    winHand(t, 'd')
+    expect(t.table.hand!.side).toEqual([
+      { type: 'nit_lost', loser: 'b', players: ['a', 'b'], dice: ['a'], payments: [{ from: 'b', to: 'a', amount: SIDE_GAME_STAKE, short: 0 }] },
+    ])
+    chipsOk(t)
+  })
+
+  /** Everyone checks or calls to the end, so the best hand (or a split) wins */
+  function showdown(t: ReturnType<typeof setup>) {
+    while (t.toAct()) t.act(t.toAct()!, legalActions(t.table.hand!.engine)!.canCheck ? { type: 'check' } : { type: 'call' })
+  }
+  /** The rest of the deck deals this board (burn cards from what's left) */
+  function setBoard(t: ReturnType<typeof setup>, board: string[]) {
+    const e = t.table.hand!.engine
+    const held = new Set(e.players.flatMap((p) => p.hole))
+    const rest = [...e.deck, ...board].filter((c, i, all) => !board.includes(c) && !held.has(c) && all.indexOf(c) === i)
+    const [b1, b2, b3, ...more] = rest
+    e.deck = [b1, board[0], board[1], board[2], b2, board[3], b3, board[4], ...more]
+  }
+
+  it('nit game: a split pot wins nobody a dice', () => {
+    const t = table(['a', 'b', 'c'], { nit: true })
+    giveCards(t, 'a', ['2c', '3d'])
+    giveCards(t, 'b', ['2h', '3s'])
+    giveCards(t, 'c', ['4h', '5s'])
+    // everyone plays the board's straight
+    setBoard(t, ['As', 'Kd', 'Qh', 'Jc', 'Ts'])
+    showdown(t)
+    expect(Object.keys(t.table.hand!.engine.result!.payouts)).toHaveLength(3)
+    expect(t.table.hand!.side).toEqual([])
+    expect(t.table.nitRound!.dice).toEqual([])
+  })
+
+  it('7-2: a split pot pays no bounty', () => {
+    const t = table(['a', 'b', 'c'], { sevenTwo: true })
+    giveCards(t, 'a', ['7h', '2c'])
+    giveCards(t, 'b', ['2h', '3s'])
+    giveCards(t, 'c', ['4h', '5s'])
+    // everyone plays the board's straight
+    setBoard(t, ['As', 'Kd', 'Qh', 'Jc', 'Ts'])
+    showdown(t)
+    expect(t.table.hand!.engine.result!.payouts.a).toBeGreaterThan(0)
+    expect(Object.keys(t.table.hand!.engine.result!.payouts)).toHaveLength(3)
+    expect(t.table.hand!.side).toEqual([])
+    chipsOk(t)
+  })
+
+  it('nit game: switching it off before any dice are won ends it straight away', () => {
+    const t = table(['a', 'b', 'c'], { nit: true })
+    t.do('b', { type: 'side_games', nit: false })
+    expect(t.table.nitRound).toBeNull()
+    expect(t.table.sideGames).toEqual({ nit: false, sevenTwo: false })
+    rejects(() => t.do('a', { type: 'side_games', nit: 'yes' as unknown as boolean }), 'bad_command')
+    rejects(() => t.do('z', { type: 'side_games', nit: true }), 'not_seated')
+  })
+
+  it('nit game: switching it off once dice are won plays the round out, then switches off', () => {
+    const t = table(['a', 'b', 'c'], { nit: true })
+    winHand(t, 'a')
+    t.do('b', { type: 'side_games', nit: false })
+    expect(t.table.sideGames.nit).toBe(true)
+    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c'], dice: ['a'], last: true })
+
+    t.tick(NEXT_HAND_DELAY_MS)
+    winHand(t, 'b')
+    expect(t.table.hand!.side.at(-1)).toMatchObject({ type: 'nit_lost', loser: 'c' })
+    expect(t.table.sideGames.nit).toBe(false)
+    expect(t.table.nitRound).toBeNull()
+
+    // no new round
+    t.tick(NEXT_HAND_DELAY_MS + SIDE_GAME_EXTRA_MS)
+    expect(t.table.nitRound).toBeNull()
+    winHand(t, 'c')
+    expect(t.table.hand!.side).toEqual([])
+    chipsOk(t)
+  })
+
+  it('nit game: switching it back on before the round ends carries on as normal', () => {
+    const t = table(['a', 'b', 'c'], { nit: true })
+    winHand(t, 'a')
+    t.do('b', { type: 'side_games', nit: false })
+    t.do('c', { type: 'side_games', nit: true })
+    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c'], dice: ['a'] })
+    t.tick(NEXT_HAND_DELAY_MS)
+    winHand(t, 'b')
+    expect(t.table.sideGames.nit).toBe(true)
+    t.tick(NEXT_HAND_DELAY_MS + SIDE_GAME_EXTRA_MS)
+    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c'], dice: [] })
+  })
+
+  it('switching a mini game on or off mid-hand counts from the next hand', () => {
+    // 7-2 switched off mid-hand: this hand still pays
+    const off = table(['a', 'b'], { sevenTwo: true })
+    giveCards(off, 'a', ['7h', '2c'])
+    off.do('b', { type: 'side_games', sevenTwo: false })
+    winHand(off, 'a')
+    expect(off.table.hand!.side[0]).toMatchObject({ type: 'seven_two', winner: 'a' })
+    off.tick(NEXT_HAND_DELAY_MS + SIDE_GAME_EXTRA_MS)
+    expect(off.table.hand!.games.sevenTwo).toBe(false)
+
+    // switched on mid-hand: this hand doesn't
+    const on = table(['a', 'b'], {})
+    giveCards(on, 'a', ['7h', '2c'])
+    on.do('a', { type: 'side_games', sevenTwo: true, nit: true })
+    winHand(on, 'a')
+    expect(on.table.hand!.side).toEqual([])
+    // the dice round starts with the next hand
+    expect(on.table.nitRound).toBeNull()
+    on.tick(NEXT_HAND_DELAY_MS)
+    expect(on.table.nitRound).toEqual({ players: expect.any(Array), dice: [] })
+  })
+})
+
+describe('always show my cards', () => {
+  it('turns your cards over at the end of every hand you play, folded or not', () => {
+    const t = setup()
+    t.sit('a', 'b', 'c')
+    t.do('a', { type: 'auto_show', on: true })
+    t.foldAround()
+    expect(t.table.hand!.revealed.a).toEqual([0, 1])
+    expect(Object.keys(t.table.hand!.revealed)).toEqual(['a'])
+  })
+
+  it('switched on just after a hand, shows that hand too', () => {
+    const t = setup()
+    t.sit('a', 'b')
+    t.foldAround()
+    t.do('b', { type: 'auto_show', on: true })
+    expect(t.table.hand!.revealed.b).toEqual([0, 1])
+  })
+})
+
+describe('session stats', () => {
+  it('counts hands dealt in, and hands played by choice (blinds alone are not playing)', () => {
+    const t = setup()
+    t.table.nextHandAt = t.clock.now + 1000
+    t.sit('a', 'b', 'c')
+    t.tick(1000)
+    // everyone folds to the big blind
+    t.foldAround()
+    t.tick(NEXT_HAND_DELAY_MS)
+    const first = t.toAct()!
+    t.act(first, { type: 'call' })
+    t.foldAround()
+    for (const id of ['a', 'b', 'c']) expect(t.seat(id).handsDealt).toBe(2)
+    expect(['a', 'b', 'c'].map((id) => t.seat(id).handsPlayed).reduce((x, y) => x + y)).toBe(1)
+    expect(t.seat(first).handsPlayed).toBe(1)
+  })
+})
+
 describe('random sessions', () => {
   it('chips are conserved and the table never gets stuck', () => {
     const ids = 'abcdefghij'.split('')
@@ -661,6 +953,8 @@ describe('random sessions', () => {
               { type: 'back' },
               { type: 'leave' },
               { type: 'show', cards: pick([[0], [1], [0, 1]]) },
+              { type: 'side_games', nit: rand(3) !== 0, sevenTwo: rand(3) !== 0 },
+              { type: 'auto_show', on: rand(2) === 0 },
             ]
             t.do(who, pick(commands))
           }

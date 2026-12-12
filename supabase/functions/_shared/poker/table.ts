@@ -15,6 +15,22 @@
  * - Leaving mid-hand folds you when your turn comes; you're cashed out when the hand ends (even if you'd
  *   already folded: an uncalled bet can still come back to you).
  * - Once a hand ends, anyone dealt into it can show one or both of their cards, until the next hand is dealt.
+ *   Anyone with "always show my cards" on has theirs turned over for them.
+ *
+ * Mini games (side games), switched on and off by anyone seated. Both pay SIDE_GAME_STAKE a player.
+ * A hand plays by the mini games that were on when it was dealt: switching one on or off mid-hand counts
+ * from the next hand, so nobody can dodge (or claim) a payout once they've seen their cards.
+ * - 7-2 game: win a pot outright (not a split) holding 7-2 offsuit and everyone else dealt in pays you.
+ *   The cards are turned over for you, as proof.
+ * - Nit game (dice): a round starts with the players dealt the next hand, and one dice fewer than there
+ *   are of them. Winning a pot outright (not a split) without a dice takes one. When only one player is
+ *   left without a dice, they've lost: they pay everyone else in the round, and the next hand starts a new
+ *   round. Players who leave the table drop out of the round (with their dice). Players who sit down
+ *   mid-round join the next. Switching it off once a dice has been won doesn't throw the round away: it's
+ *   played to the end (the loser still pays), then the game switches off. Switching it back on before then
+ *   carries on as normal.
+ * - If a payer is short, they pay what they have and the rest is added to their buy-in, as if they'd
+ *   topped up to pay it. So chips still add up and the settle-up stays right.
  */
 import { type Card, type RandomInt, secureRandomInt, shuffledDeck } from './cards.ts'
 import { act, type Action, type HandState, legalActions, MAX_PLAYERS, potTotal, publicView, startHand } from './engine.ts'
@@ -54,6 +70,10 @@ export const NEXT_HAND_DELAY_MS = 7_000
 export const SHOWDOWN_EXTRA_MS = 2_500
 /** Extra pause per street dealt in an all-in run-out (the app reveals them one at a time) */
 export const RUNOUT_STREET_MS = 1_800
+/** Extra pause after a hand that pays out a mini game, so everyone can read who pays whom */
+export const SIDE_GAME_EXTRA_MS = 3_000
+/** What each player pays in a mini game: 50p in real mode, 50 chips in casual */
+export const SIDE_GAME_STAKE = 50
 /** Timeouts in a row (while connected) before you're sat out */
 export const TIMEOUTS_TO_SIT_OUT = 2
 
@@ -82,7 +102,34 @@ export type Seat = {
   pendingTopUp: number
   /** Missed a hand (sitting out, or away after leaving with chips): posts a live big blind when next dealt in */
   owesBigBlind: boolean
+  /** "Always show my cards": turned over at the end of every hand they're dealt into */
+  autoShow: boolean
+  /** Hands dealt into this session */
+  handsDealt: number
+  /** Hands they put money in by choice (called, bet or raised: blinds don't count) */
+  handsPlayed: number
 }
+
+/** Which mini games are on */
+export type SideGames = { nit: boolean; sevenTwo: boolean }
+
+/**
+ * The nit game in progress: who's in this round, and who has won a dice (in the order they won them).
+ * `last`: switched off mid-round, so the game switches off when this round ends
+ */
+export type NitRound = { players: string[]; dice: string[]; last?: boolean }
+
+/** One player paying another in a mini game. `short` of it couldn't come from their stack (added to their buy-in) */
+export type Payment = { from: string; to: string; amount: number; short: number }
+
+/** What the mini games did at the end of a hand, in order */
+export type SideEvent =
+  /** Won a dice in the nit game */
+  | { type: 'dice'; playerId: string }
+  /** Won a pot outright with 7-2 offsuit: everyone else dealt in pays them */
+  | { type: 'seven_two'; winner: string; cards: Card[]; payments: Payment[] }
+  /** The last player without a dice pays everyone else in the round. `players` and `dice` are the round as it ended */
+  | { type: 'nit_lost'; loser: string; players: string[]; dice: string[]; payments: Payment[] }
 
 export type ClockPhase = 'turn' | 'bank' | 'grace'
 
@@ -107,6 +154,10 @@ export type TableHand = {
   finished: boolean
   /** Cards players chose to show after the hand: player id → which of their hole cards (0 and/or 1) */
   revealed: Record<string, number[]>
+  /** What the mini games did when the hand ended */
+  side: SideEvent[]
+  /** The mini games this hand plays by: the ones on when it was dealt */
+  games: SideGames
 }
 
 export type Table = {
@@ -124,6 +175,9 @@ export type Table = {
   handCount: number
   seats: Seat[]
   hand: TableHand | null
+  sideGames: SideGames
+  /** The nit game's current round. Null between rounds (one starts with the next hand) or with it off */
+  nitRound: NitRound | null
 }
 
 export type Context = {
@@ -152,6 +206,10 @@ export type Command =
   | { type: 'end_session' }
   /** After the hand: turn over some of your cards (0 = first, 1 = second) */
   | { type: 'show'; cards: number[] }
+  /** Turn mini games on or off (leave one out to keep it as it is) */
+  | { type: 'side_games'; nit?: boolean; sevenTwo?: boolean }
+  /** "Always show my cards" */
+  | { type: 'auto_show'; on: boolean }
 
 export type TableErrorCode =
   | 'table_closed'
@@ -197,6 +255,8 @@ export function newTable(id: string, hostPlayer: string, settings: TableSettings
     handCount: 0,
     seats: [],
     hand: null,
+    sideGames: { nit: false, sevenTwo: false },
+    nitRound: null,
   }
 }
 
@@ -287,6 +347,36 @@ function run(t: Table, playerId: string, c: Command, ctx: Context) {
       else cashOut(seat)
       return
 
+    case 'side_games':
+      for (const v of [c.nit, c.sevenTwo]) {
+        if (v !== undefined && typeof v !== 'boolean') throw new TableError('bad_command', 'Mini games are on or off')
+      }
+      if (c.nit !== undefined) {
+        const round = t.nitRound
+        if (c.nit) {
+          // on: a round starts with the next hand (or, switched off mid-round, it carries on as normal)
+          t.sideGames.nit = true
+          if (round) delete round.last
+        } else if (round && round.dice.length > 0) {
+          // dice have been won: play the round out, then switch off
+          round.last = true
+        } else {
+          t.sideGames.nit = false
+          t.nitRound = null
+        }
+      }
+      if (c.sevenTwo !== undefined) t.sideGames.sevenTwo = c.sevenTwo
+      return
+
+    case 'auto_show': {
+      if (typeof c.on !== 'boolean') throw new TableError('bad_command', 'Always show is on or off')
+      seat.autoShow = c.on
+      // switched on just after a hand you were in: show those cards too
+      const h = t.hand
+      if (c.on && h?.finished && h.engine.players.some((p) => p.id === playerId)) h.revealed[playerId] = [0, 1]
+      return
+    }
+
     default:
       throw new TableError('bad_command', `Unknown command ${(c as { type: string }).type}`)
   }
@@ -333,6 +423,9 @@ function sit(t: Table, playerId: string, buyIn: number) {
     leaving: false,
     pendingTopUp: 0,
     owesBigBlind: false,
+    autoShow: false,
+    handsDealt: 0,
+    handsPlayed: 0,
   }
   // a returning player keeps their time bank (it lasts the whole session), and still owes the big blind
   // for hands missed since leaving with chips, as if they'd sat out
@@ -435,16 +528,99 @@ function endHand(t: Table, ctx: Context) {
   h.finished = true
   h.clock = null
   syncStacks(t)
+  for (const p of h.engine.players) {
+    if (h.engine.log.some((l) => l.playerId === p.id && (l.type === 'call' || l.type === 'bet' || l.type === 'raise'))) {
+      seatOf(t, p.id).handsPlayed++
+    }
+  }
+  // top-ups first: a player can pay a mini game with money they've just put on the table
   for (const s of seated(t)) {
     s.stack += s.pendingTopUp
     s.pendingTopUp = 0
-    if (s.leaving || s.leaveAfterHand) cashOut(s)
   }
-  t.nextHandAt = ctx.now + nextHandDelay(h.engine)
+  sideGames(t)
+  for (const p of h.engine.players) {
+    if (seatOf(t, p.id).autoShow) h.revealed[p.id] = [0, 1]
+  }
+  for (const s of seated(t)) if (s.leaving || s.leaveAfterHand) cashOut(s)
+  t.nextHandAt = ctx.now + nextHandDelay(h.engine, h.side)
+}
+
+/** 7-2 offsuit, either way round */
+export function isSevenTwoOffsuit(hole: Card[]): boolean {
+  if (hole.length !== 2) return false
+  const ranks = hole.map((c) => c[0]).sort().join('')
+  return ranks === '27' && hole[0][1] !== hole[1][1]
+}
+
+/** Pays the mini games for the hand that just ended (see the rules at the top) */
+function sideGames(t: Table) {
+  const h = t.hand!
+  const e = h.engine
+  const n = e.players.length
+  // winners in a steady order: clockwise from the button's left, the same order the pot is dealt
+  const winners = Array.from({ length: n }, (_, k) => e.players[(e.button + 1 + k) % n])
+    .filter((p) => (e.result?.payouts[p.id] ?? 0) > 0)
+  // a dice or a 7-2 bounty needs a pot won outright: a split doesn't count
+  const soleWinners = winners.filter((p) => e.result!.pots.some((pot) => pot.winners.length === 1 && pot.winners[0] === p.id))
+
+  if (h.games.sevenTwo) {
+    for (const w of soleWinners) {
+      if (!isSevenTwoOffsuit(w.hole)) continue
+      const payments = e.players.filter((p) => p.id !== w.id).map((p) => pay(t, p.id, w.id))
+      h.side.push({ type: 'seven_two', winner: w.id, cards: w.hole.slice(), payments })
+      // the proof: turned over for everyone (it may have won without a showdown)
+      h.revealed[w.id] = [0, 1]
+    }
+  }
+
+  const round = t.nitRound
+  if (h.games.nit && round) {
+    // anyone who has left the table drops out, with their dice
+    const stillHere = (id: string) => seatOf(t, id).status !== 'left'
+    round.players = round.players.filter(stillHere)
+    round.dice = round.dice.filter(stillHere)
+    for (const w of soleWinners) {
+      if (round.dice.length >= round.players.length - 1) break
+      if (round.players.includes(w.id) && !round.dice.includes(w.id)) {
+        round.dice.push(w.id)
+        h.side.push({ type: 'dice', playerId: w.id })
+      }
+    }
+    const without = round.players.filter((id) => !round.dice.includes(id))
+    let over = round.players.length < 2
+    if (!over && without.length === 1) {
+      const loser = without[0]
+      const payments = round.players.filter((id) => id !== loser).map((id) => pay(t, loser, id))
+      h.side.push({ type: 'nit_lost', loser, players: round.players.slice(), dice: round.dice.slice(), payments })
+      over = true
+    }
+    if (over) {
+      // switched off mid-round: now it's over, it's off
+      if (round.last) t.sideGames.nit = false
+      t.nitRound = null
+    }
+  }
+}
+
+/** One mini game payment. Whatever the payer's stack can't cover is added to their buy-in */
+function pay(t: Table, from: string, to: string): Payment {
+  const payer = seatOf(t, from)
+  const paid = Math.min(payer.stack, SIDE_GAME_STAKE)
+  const short = SIDE_GAME_STAKE - paid
+  payer.stack -= paid
+  payer.boughtIn += short
+  seatOf(t, to).stack += SIDE_GAME_STAKE
+  return { from, to, amount: SIDE_GAME_STAKE, short }
 }
 
 /** Long enough for the app to play out the end of the hand before the next one is dealt */
-export function nextHandDelay(e: HandState): number {
+export function nextHandDelay(e: HandState, side: SideEvent[] = []): number {
+  const extra = side.some((x) => x.type !== 'dice') ? SIDE_GAME_EXTRA_MS : 0
+  return extra + playDelay(e)
+}
+
+function playDelay(e: HandState): number {
   if (e.result?.uncontested) return NEXT_HAND_DELAY_MS
   const streetsWithAction = new Set(e.log.map((l) => l.street))
   const runout = (['flop', 'turn', 'river'] as const).filter(
@@ -484,7 +660,10 @@ function deal(t: Table, ctx: Context): boolean {
   }
   t.buttonPlayer = players[button].playerId
   t.handCount++
-  t.hand = { id: ctx.newId(), handNo: t.handCount, engine, clock: null, graceUsed: [], finished: false, revealed: {} }
+  for (const s of players) s.handsDealt++
+  // a new nit round starts with everyone dealt in
+  if (t.sideGames.nit && !t.nitRound) t.nitRound = { players: players.map((s) => s.playerId), dice: [] }
+  t.hand = { id: ctx.newId(), handNo: t.handCount, engine, clock: null, graceUsed: [], finished: false, revealed: {}, side: [], games: { ...t.sideGames } }
   syncStacks(t)
   return true
 }
@@ -592,6 +771,8 @@ export function publicHand(h: TableHand) {
     ...publicView(h.engine, null),
     /** Cards shown after the hand, by choice: null for a card still face down */
     revealed,
+    /** What the mini games did when the hand ended (older hands have none) */
+    side: h.side ?? [],
   }
 }
 

@@ -354,8 +354,11 @@ export type Database = {
       }
       online_seats: {
         Row: {
+          auto_show: boolean
           bought_in: number
           cashed_out: number
+          hands_dealt: number
+          hands_played: number
           leave_after_hand: boolean
           leaving: boolean
           owes_big_blind: boolean
@@ -371,8 +374,11 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          auto_show?: boolean
           bought_in?: number
           cashed_out?: number
+          hands_dealt?: number
+          hands_played?: number
           leave_after_hand?: boolean
           leaving?: boolean
           owes_big_blind?: boolean
@@ -387,8 +393,11 @@ export type Database = {
           timeouts?: number
         }
         Update: {
+          auto_show?: boolean
           bought_in?: number
           cashed_out?: number
+          hands_dealt?: number
+          hands_played?: number
           leave_after_hand?: boolean
           leaving?: boolean
           owes_big_blind?: boolean
@@ -442,6 +451,9 @@ export type Database = {
           min_buy_in: number
           mode: string
           next_hand_at: string | null
+          nit_game: boolean
+          nit_round: Json | null
+          seven_two_game: boolean
           small_blind: number
           status: string
           time_bank_seconds: number
@@ -464,6 +476,9 @@ export type Database = {
           min_buy_in: number
           mode: string
           next_hand_at?: string | null
+          nit_game?: boolean
+          nit_round?: Json | null
+          seven_two_game?: boolean
           small_blind: number
           status?: string
           time_bank_seconds?: number
@@ -485,6 +500,9 @@ export type Database = {
           min_buy_in?: number
           mode?: string
           next_hand_at?: string | null
+          nit_game?: boolean
+          nit_round?: Json | null
+          seven_two_game?: boolean
           small_blind?: number
           status?: string
           time_bank_seconds?: number

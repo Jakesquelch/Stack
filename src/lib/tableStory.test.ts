@@ -6,7 +6,7 @@ import { deal, play, seededRandom } from '../../supabase/functions/_shared/poker
 import { beats, pendingEntry, sceneAt, withPending } from './tableStory'
 
 const view = (engine: HandState, handNo = 1) =>
-  publicHand({ id: 'h', handNo, engine, clock: null, graceUsed: [], finished: engine.phase === 'complete', revealed: {} })
+  publicHand({ id: 'h', handNo, engine, clock: null, graceUsed: [], finished: engine.phase === 'complete', revealed: {}, side: [], games: { nit: false, sevenTwo: false } })
 
 const kinds = (hand: ReturnType<typeof view>) =>
   beats(hand).map((b) => (b.kind === 'log' ? `${b.entry.playerId}:${b.entry.type}` : b.kind === 'board' ? `board:${b.street}` : b.kind))
@@ -24,6 +24,37 @@ function expectSceneMatches(engine: HandState) {
   expect(scene.pot).toBe(engine.phase === 'complete' ? 0 : hand.pot - bets)
   expect(scene.board).toEqual(engine.board)
 }
+
+describe('mini games in the story', () => {
+  it('pays the mini games after the pot, taking only what came from the stack', () => {
+    const s = play(deal({ a: 1000, b: 1000, c: 1000 }), [
+      ['a', 'fold'],
+      ['b', 'fold'],
+    ])
+    const hand = {
+      ...view(s),
+      side: [
+        { type: 'seven_two' as const, winner: 'c', cards: ['7h', '2c'], payments: [
+          { from: 'a', to: 'c', amount: 50, short: 0 },
+          { from: 'b', to: 'c', amount: 50, short: 30 },
+        ] },
+      ],
+    }
+    expect(kinds(hand).slice(-2)).toEqual(['payout', 'side'])
+    const before = sceneAt(hand, beats(hand).length - 1)
+    const after = sceneAt(hand, beats(hand).length)
+    expect(before.sidePaid).toBe(false)
+    expect(after.sidePaid).toBe(true)
+    expect(after.players.a.stack - before.players.a.stack).toBe(-50)
+    expect(after.players.b.stack - before.players.b.stack).toBe(-20)
+    expect(after.players.c.stack - before.players.c.stack).toBe(100)
+  })
+
+  it('a dice alone adds no beat', () => {
+    const s = play(deal({ a: 1000, b: 1000 }), [['a', 'fold']])
+    expect(kinds({ ...view(s), side: [{ type: 'dice', playerId: 'a' }] }).at(-1)).toBe('payout')
+  })
+})
 
 describe('the story of a hand', () => {
   it('everyone folds: deal, blinds, fold, chips back, sweep, payout', () => {

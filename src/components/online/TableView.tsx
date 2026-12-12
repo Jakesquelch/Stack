@@ -5,15 +5,32 @@ import type { LogEntry } from '../../../supabase/functions/_shared/poker/engine.
 import { DEFAULT_BUY_IN } from '../../../supabase/functions/_shared/poker/table.ts'
 import { showError } from '../../lib/errors'
 import { parsePounds } from '../../lib/money'
-import { chipFormatter, type OnlineSeat, type OnlineTable, PokerCommandError, type PublicHand, stakes, useNow } from '../../lib/online'
+import { chipFormatter, type HandHistory, type OnlineSeat, type OnlineTable, PokerCommandError, type PublicHand, stakes, useNow } from '../../lib/online'
 import { isMuted, play, setMuted, unlockSound } from '../../lib/sounds'
 import { type Pending, pendingEntry, withPending } from '../../lib/tableStory'
-import { betPosition, clockInfo, DEALER_BUTTON_SIZE, dealerPosition, mmss, type Point, seatPositions, STAGE } from '../../lib/tableView'
+import {
+  betPosition,
+  clockInfo,
+  DEALER_BUTTON_SIZE,
+  dealerPosition,
+  DIE_SIZE,
+  diceRow,
+  dieAtPlate,
+  dieSlot,
+  mmss,
+  nitView,
+  type Point,
+  seatPositions,
+  sideAnnouncements,
+  sidePaidOut,
+  sidePayments,
+  STAGE,
+} from '../../lib/tableView'
 import { useStory } from '../../lib/useStory'
 import { ActionBar, type BetAction, ShowBar } from './ActionBar'
 import { BuyInDialog, GOLD_BUTTON, LoungeDialog, PLAIN_BUTTON } from './BuyInDialog'
-import { HandLog } from './HandLog'
-import { BetChip, NamePlate, PayoutChips, type PlateInfo } from './NamePlate'
+import { GamePanel, PANEL_WIDTH, type PanelTab } from './GamePanel'
+import { BetChip, NamePlate, PaidOut, PayoutChips, type PlateInfo } from './NamePlate'
 import { CardSpace, FlipCard } from './PlayingCard'
 
 const MAX_SEATS = 9
@@ -37,6 +54,10 @@ export type TableInfo = Pick<
   | 'next_hand_at'
   | 'hand_count'
   | 'game_id'
+  | 'nit_game'
+  | 'seven_two_game'
+  | 'nit_round'
+  | 'created_at'
 >
 export type SeatInfo = Pick<
   OnlineSeat,
@@ -51,6 +72,9 @@ export type SeatInfo = Pick<
   | 'sit_out_next_hand'
   | 'leave_after_hand'
   | 'leaving'
+  | 'auto_show'
+  | 'hands_dealt'
+  | 'hands_played'
 >
 
 /** The charcoal room: a fixed 1280×800 stage, scaled to fill the window */
@@ -103,6 +127,9 @@ function playBeat(beat: NonNullable<ReturnType<typeof useStory>['beat']>, iWon: 
       // only your own wins make a sound
       if (iWon) play('win')
       break
+    case 'side': // the mini games paying out
+      play('chips')
+      break
   }
 }
 
@@ -116,6 +143,7 @@ export function TableView({
   serverNow,
   send,
   onBack,
+  history,
   extra,
 }: {
   table: TableInfo
@@ -128,6 +156,8 @@ export function TableView({
   /** Sends a command; throws PokerCommandError if refused */
   send: (body: Record<string, unknown>) => Promise<unknown>
   onBack: () => void
+  /** Finished hands for the game settings panel's hand history */
+  history: HandHistory
   /** Anything else to draw on the stage (the demo's controls) */
   extra?: ReactNode
 }) {
@@ -170,7 +200,8 @@ export function TableView({
   const clock = h && settled ? clockInfo(h.clock, now, t.turn_seconds) : null
 
   const [dialog, setDialog] = useState<null | 'sit' | 'top_up' | 'menu' | 'end' | 'leave'>(null)
-  const [logOpen, setLogOpen] = useState(false)
+  const [panelOpen, setPanelOpen] = useState(false)
+  const [panelTab, setPanelTab] = useState<PanelTab>('hand')
   const [drawerOpen, setDrawerOpen] = useState(true)
   const [muted, setMutedState] = useState(isMuted)
 
@@ -285,6 +316,10 @@ export function TableView({
 
   const nextHandIn = t.next_hand_at ? Math.max(0, Math.ceil((Date.parse(t.next_hand_at) - now) / 1000)) : null
   const readyCount = seated.filter((s) => s.status === 'active' && s.stack > 0).length
+  const nit = nitView(t, h, !!scene?.paidOut, readyCount)
+  const announcements = scene?.sidePaid && h ? sideAnnouncements(h.side, nameOf, chips) : []
+  const payments = scene?.sidePaid && h ? sidePayments(h.side) : []
+  const paidOut = scene?.sidePaid && h ? [...sidePaidOut(h.side)] : []
   const myStatus = (() => {
     if (!clock || clock.playerId !== myPlayerId) return ''
     const bank = me ? ` · time bank ${mmss(me.time_bank_ms / 1000)}` : ''
@@ -373,18 +408,18 @@ export function TableView({
           {t.mode === 'casual' && <span className="ml-2 text-[13px] font-medium text-[#c4c7cc]">casual</span>}
         </div>
         <button
-          onClick={() => setLogOpen(!logOpen)}
-          aria-pressed={logOpen}
+          onClick={() => setPanelOpen(!panelOpen)}
+          aria-pressed={panelOpen}
           className="flex min-h-11 cursor-pointer items-center gap-2 rounded-[10px] border px-3.5 text-[14px] font-semibold"
-          style={{ background: logOpen ? '#33353a' : '#1a1b1d', borderColor: logOpen ? '#e9c46a' : '#3a3c40' }}
+          style={{ background: panelOpen ? '#33353a' : '#1a1b1d', borderColor: panelOpen ? '#e9c46a' : '#3a3c40' }}
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M8 6h12M8 12h12M8 18h12" />
-            <circle cx="4" cy="6" r="1" />
-            <circle cx="4" cy="12" r="1" />
-            <circle cx="4" cy="18" r="1" />
+            <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" />
+            <circle cx="16" cy="6" r="2" />
+            <circle cx="10" cy="12" r="2" />
+            <circle cx="18" cy="18" r="2" />
           </svg>
-          Hand log
+          Game settings
         </button>
       </div>
 
@@ -466,6 +501,65 @@ export function TableView({
         </motion.div>
       )}
 
+      {/* the nit game's dice: along the top rail until won, then on the winner's plate by their stack */}
+      {nit &&
+        Array.from({ length: nit.count }, (_, i) => {
+          const holder = nit.holders[i]
+          const onRail = Array.from({ length: nit.count }, (_, j) => j).filter((j) => !(nit.holders[j] && spotOf(nit.holders[j])))
+          // the row stays where the full set fits, with the dice still to be won centred in it
+          const at = onRail.includes(i)
+            ? dieSlot(onRail.indexOf(i), onRail.length, diceRow(nit.count, spots, !!me))
+            : dieAtPlate(spotOf(holder))
+          return (
+            <motion.div
+              key={`die-${i}`}
+              className="absolute z-[3]"
+              style={{ width: DIE_SIZE, height: DIE_SIZE }}
+              initial={false}
+              animate={{ left: at.x - DIE_SIZE / 2, top: at.y - DIE_SIZE / 2, rotate: !onRail.includes(i) ? 0 : -8 + (i % 3) * 8 }}
+              transition={{ duration: 0.7, ease: [0.3, 0.9, 0.3, 1] }}
+              aria-label={onRail.includes(i) ? 'A dice still to be won' : `${nameOf(holder)} has a dice`}
+              role="img"
+            >
+              <Die face={(i % 6) + 1} />
+            </motion.div>
+          )
+        })}
+
+      {/* the mini games paying out: chips fly from each payer to each player they pay */}
+      <AnimatePresence>
+        {payments.map((p, i) =>
+          spotOf(p.from) && spotOf(p.to) ? (
+            <PayoutChips key={`side-${h!.handNo}-${i}`} from={spotOf(p.from)} to={spotOf(p.to)} amount={chips(p.amount)} delay={0.3 + i * 0.18} labelOnArrival />
+          ) : null,
+        )}
+      </AnimatePresence>
+      {paidOut.map(([id, amount]) =>
+        spotOf(id) ? <PaidOut key={`paid-${h!.handNo}-${id}`} at={spotOf(id)} amount={chips(amount)} /> : null,
+      )}
+
+      {/* the mini games paying out: who pays whom */}
+      <AnimatePresence>
+        {announcements.length > 0 && (
+          <motion.div
+            key={`side-${h!.handNo}`}
+            className="absolute top-[388px] left-1/2 z-[6] flex w-[660px] -translate-x-1/2 flex-col gap-1.5"
+            initial={{ opacity: 0, y: 12, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, transition: { duration: 0.2 } }}
+            transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+            aria-live="polite"
+          >
+            {announcements.map((a, i) => (
+              <div key={i} className="rounded-xl border border-[#e9c46a] bg-[#141516]/95 px-4 py-2 text-center shadow-[0_12px_30px_rgba(0,0,0,0.55)]">
+                <div className="text-[17px] font-bold text-[#f6d27a]">{a.title}</div>
+                <div className="mt-0.5 text-[14px] text-[#e5e7eb]">{a.detail}</div>
+              </div>
+            ))}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* bets in front of players: out from the plate, then into the pot */}
       <AnimatePresence>
         {scene &&
@@ -533,7 +627,7 @@ export function TableView({
         <>
           <div
             className="absolute z-[5] flex flex-col items-end gap-2 transition-[right,bottom] duration-300"
-            style={{ bottom: drawerOpen ? 80 : 16, right: logOpen ? 336 : 16 }}
+            style={{ bottom: drawerOpen ? 80 : 16, right: panelOpen ? PANEL_WIDTH + 16 : 16 }}
           >
             <AnimatePresence mode="wait">
               {myTurn && h ? (
@@ -675,17 +769,32 @@ export function TableView({
       {extra}
 
       <AnimatePresence>
-        {logOpen && (
+        {panelOpen && (
           <motion.div
             className="absolute inset-0 z-10"
             style={{ pointerEvents: 'none' }}
-            initial={{ x: 340 }}
+            initial={{ x: PANEL_WIDTH + 20 }}
             animate={{ x: 0 }}
-            exit={{ x: 340 }}
+            exit={{ x: PANEL_WIDTH + 20 }}
             transition={{ duration: 0.25, ease: 'easeOut' }}
           >
             <div style={{ pointerEvents: 'auto' }}>
-              <HandLog hand={h} name={nameOf} chips={chips} onClose={() => setLogOpen(false)} />
+              <GamePanel
+                tab={panelTab}
+                onTab={setPanelTab}
+                hand={h}
+                board={scene?.board ?? []}
+                history={history}
+                table={t}
+                seats={allSeats}
+                myPlayerId={myPlayerId}
+                name={nameOf}
+                chips={chips}
+                serverNow={serverNow}
+                busy={busy}
+                command={(body) => command(body)}
+                onClose={() => setPanelOpen(false)}
+              />
             </div>
           </motion.div>
         )}
@@ -787,6 +896,27 @@ export function TableView({
         </LoungeDialog>
       )}
     </Room>
+  )
+}
+
+const PIPS: Record<number, [number, number][]> = {
+  1: [[11, 11]],
+  2: [[6.5, 6.5], [15.5, 15.5]],
+  3: [[6, 6], [11, 11], [16, 16]],
+  4: [[6.5, 6.5], [15.5, 6.5], [6.5, 15.5], [15.5, 15.5]],
+  5: [[6, 6], [16, 6], [11, 11], [6, 16], [16, 16]],
+  6: [[6.5, 5.5], [15.5, 5.5], [6.5, 11], [15.5, 11], [6.5, 16.5], [15.5, 16.5]],
+}
+
+/** A dice for the nit game */
+function Die({ face }: { face: number }) {
+  return (
+    <svg width={DIE_SIZE} height={DIE_SIZE} viewBox="0 0 22 22" aria-hidden="true" className="drop-shadow-[0_2px_3px_rgba(0,0,0,0.55)]">
+      <rect x="0.5" y="0.5" width="21" height="21" rx="5" fill="#fdfdfb" stroke="#c9c9c4" />
+      {PIPS[face].map(([cx, cy], i) => (
+        <circle key={i} cx={cx} cy={cy} r="2" fill={face === 1 ? '#c0262d' : '#111827'} />
+      ))}
+    </svg>
   )
 }
 

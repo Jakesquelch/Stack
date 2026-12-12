@@ -196,8 +196,23 @@ export function Chips({ big = false }: { big?: boolean }) {
   )
 }
 
-/** The pot flying to a winner */
-export function PayoutChips({ from, to, amount, delay }: { from: Point; to: Point; amount: string; delay: number }) {
+/**
+ * Chips flying to a player: the pot to a winner, or a mini game payment. A payment's amount only shows
+ * once it lands, so "+50p" never sits on the payer's plate.
+ */
+export function PayoutChips({
+  from,
+  to,
+  amount,
+  delay,
+  labelOnArrival = false,
+}: {
+  from: Point
+  to: Point
+  amount: string
+  delay: number
+  labelOnArrival?: boolean
+}) {
   return (
     <motion.div
       className="absolute z-[4] flex items-center gap-1.5 text-[15px] font-extrabold text-[#f6d27a]"
@@ -206,7 +221,29 @@ export function PayoutChips({ from, to, amount, delay }: { from: Point; to: Poin
       animate={{ x: [from.x - to.x, 0, 0], y: [from.y - to.y, 0, 0], opacity: [1, 1, 0], scale: [1.1, 1, 0.9] }}
       transition={{ duration: 1.5, times: [0, 0.5, 1], delay, ease: 'easeInOut' }}
     >
-      <Chips big />+{amount}
+      <Chips big />
+      <motion.span
+        initial={{ opacity: labelOnArrival ? 0 : 1 }}
+        animate={{ opacity: labelOnArrival ? [0, 0, 1] : 1 }}
+        transition={{ duration: 0.9, times: [0, 0.8, 1], delay }}
+      >
+        +{amount}
+      </motion.span>
+    </motion.div>
+  )
+}
+
+/** What a player paid out (a mini game): floats up off their plate in red, then fades */
+export function PaidOut({ at, amount }: { at: Point; amount: string }) {
+  return (
+    <motion.div
+      className="pointer-events-none absolute z-[7] -translate-x-1/2 rounded-full bg-[#7f1d1d] px-3 py-0.5 text-[17px] font-extrabold whitespace-nowrap text-[#fee2e2] shadow-[0_4px_12px_rgba(0,0,0,0.5)]"
+      style={{ left: at.x, top: at.y - 14 }}
+      initial={{ opacity: 0, y: 0, scale: 0.8 }}
+      animate={{ opacity: [0, 1, 1, 0], y: [0, -30, -42, -54], scale: [0.8, 1.05, 1, 1] }}
+      transition={{ duration: 2.6, times: [0, 0.15, 0.8, 1], ease: 'easeOut' }}
+    >
+      −{amount}
     </motion.div>
   )
 }

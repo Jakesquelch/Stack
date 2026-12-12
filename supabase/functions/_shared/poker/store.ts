@@ -10,7 +10,7 @@
  * `buy_ins` row, leaving sets `game_players.final_stack_pence`, and ending the session settles the game.
  */
 import { settle, type Transfer } from '../settle.ts'
-import { publicHand, type Seat, type Table, type TableHand } from './table.ts'
+import { type NitRound, publicHand, type Seat, type Table, type TableHand } from './table.ts'
 
 export type TableRow = {
   id: string
@@ -29,6 +29,9 @@ export type TableRow = {
   button_player: string | null
   next_hand_at: string | null
   hand_count: number
+  nit_game: boolean
+  seven_two_game: boolean
+  nit_round: NitRound | null
   version: number
 }
 
@@ -46,6 +49,9 @@ export type SeatRow = {
   leaving: boolean
   pending_top_up: number
   owes_big_blind: boolean
+  auto_show: boolean
+  hands_dealt: number
+  hands_played: number
 }
 
 /** What poker_load returns */
@@ -94,7 +100,10 @@ export type Money = {
 
 /** The arguments for poker_save */
 export type Save = {
-  p_table: Pick<TableRow, 'id' | 'status' | 'closing' | 'button_player' | 'next_hand_at' | 'hand_count'>
+  p_table: Pick<
+    TableRow,
+    'id' | 'status' | 'closing' | 'button_player' | 'next_hand_at' | 'hand_count' | 'nit_game' | 'seven_two_game' | 'nit_round'
+  >
   p_version: number
   p_seats: SeatRow[]
   p_hands: HandRow[]
@@ -128,8 +137,13 @@ export function fromLoaded(l: Loaded): { table: Table; version: number; lastSeen
     nextHandAt: ms(r.next_hand_at),
     handCount: r.hand_count,
     seats: l.seats.map(seatFromRow).sort((a, b) => a.order - b.order),
-    // hands saved before cards could be shown after the hand have no `revealed`
-    hand: l.hand ? { ...l.hand, revealed: l.hand.revealed ?? {} } : null,
+    // hands saved before cards could be shown after the hand have no `revealed`, or before mini games no
+    // `side` or `games` (they play by what's on now)
+    hand: l.hand
+      ? { ...l.hand, revealed: l.hand.revealed ?? {}, side: l.hand.side ?? [], games: l.hand.games ?? { nit: r.nit_game, sevenTwo: r.seven_two_game } }
+      : null,
+    sideGames: { nit: r.nit_game, sevenTwo: r.seven_two_game },
+    nitRound: r.nit_round,
   }
   const lastSeen = Object.fromEntries(Object.entries(l.presence).map(([id, at]) => [id, Date.parse(at)]))
   return { table, version: r.version, lastSeen, now: Date.parse(l.now) }
@@ -154,6 +168,9 @@ export function tableRow(t: Table, version = 0): TableRow {
     button_player: t.buttonPlayer,
     next_hand_at: iso(t.nextHandAt),
     hand_count: t.handCount,
+    nit_game: t.sideGames.nit,
+    seven_two_game: t.sideGames.sevenTwo,
+    nit_round: t.nitRound,
     version,
   }
 }
@@ -173,6 +190,9 @@ function seatFromRow(r: SeatRow): Seat {
     leaving: r.leaving,
     pendingTopUp: r.pending_top_up,
     owesBigBlind: r.owes_big_blind,
+    autoShow: r.auto_show,
+    handsDealt: r.hands_dealt,
+    handsPlayed: r.hands_played,
   }
 }
 
@@ -191,6 +211,9 @@ export function seatRow(s: Seat): SeatRow {
     leaving: s.leaving,
     pending_top_up: s.pendingTopUp,
     owes_big_blind: s.owesBigBlind,
+    auto_show: s.autoShow,
+    hands_dealt: s.handsDealt,
+    hands_played: s.handsPlayed,
   }
 }
 
@@ -245,9 +268,12 @@ export function toSave(before: Table, after: Table, version: number, touch: stri
     button_player: row.button_player,
     next_hand_at: row.next_hand_at,
     hand_count: row.hand_count,
+    nit_game: row.nit_game,
+    seven_two_game: row.seven_two_game,
+    nit_round: row.nit_round,
   }
   const before_ = tableRow(before)
-  const tableChanged = (Object.keys(tableFields) as (keyof typeof tableFields)[]).some((k) => before_[k] !== tableFields[k])
+  const tableChanged = (Object.keys(tableFields) as (keyof typeof tableFields)[]).some((k) => !same(before_[k], tableFields[k]))
   if (!tableChanged && seats.length === 0 && hands.length === 0) return null
 
   return {

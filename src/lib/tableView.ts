@@ -36,7 +36,7 @@ export function betPosition(seat: Point, isViewer = false): Point {
   return seat.x < RING.cx ? { x: seat.x + 60, y: seat.y - 60 } : { x: seat.x - 160, y: seat.y - 50 }
 }
 
-type Box = [left: number, top: number, right: number, bottom: number]
+export type Box = [left: number, top: number, right: number, bottom: number]
 const overlaps = (a: Box, b: Box) => !(a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1])
 
 /**
@@ -51,7 +51,7 @@ export function betBox(bet: Point): Box {
 export const DEALER_BUTTON_SIZE = 26
 
 /** Plates, everyone's cards, the board and every bet: what the dealer button must stay off */
-function taken(spots: Point[], viewerSeated: boolean): Box[] {
+export function taken(spots: Point[], viewerSeated: boolean): Box[] {
   const boxes: Box[] = [[434, 236, 846, 342]]
   spots.forEach((p, i) => {
     boxes.push([p.x - 107, p.y - 38, p.x + 107, p.y + 38])
@@ -173,6 +173,178 @@ export function mmss(seconds: number) {
 
 type Log = PublicHand['log'][number]
 
+/** 3725 → "1:02:05", 125 → "2:05" */
+export function durationText(seconds: number) {
+  const s = Math.max(0, Math.floor(seconds))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const ss = String(s % 60).padStart(2, '0')
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}
+
+type StandingSeat = { player_id: string; status: string; stack: number; bought_in: number; cashed_out: number; pending_top_up: number }
+
+/**
+ * The session leaderboard: everything each player has bought in, everything they hold now (on the table,
+ * waiting to be added, or taken away when they left), and the difference. Chips in the middle of a hand
+ * still count as theirs, so it shows where everyone stood at the start of the hand, and moves when it ends.
+ */
+export function standings(seats: StandingSeat[], hand: Pick<PublicHand, 'finished' | 'players'> | null) {
+  return seats
+    .filter((s) => s.bought_in > 0)
+    .map((s) => {
+      const inPot = hand && !hand.finished ? (hand.players.find((p) => p.id === s.player_id)?.totalBet ?? 0) : 0
+      const holding = s.cashed_out + (s.status === 'left' ? 0 : s.stack + s.pending_top_up + inPot)
+      return { playerId: s.player_id, boughtIn: s.bought_in, holding, net: holding - s.bought_in, left: s.status === 'left' }
+    })
+    .sort((a, b) => b.net - a.net || b.holding - a.holding)
+}
+
+/** +£1.20, −£3.00, £0.00 */
+export function signed(n: number, chips: (n: number) => string) {
+  return n > 0 ? `+${chips(n)}` : n < 0 ? `−${chips(-n)}` : chips(0)
+}
+
+/** The nit game's dice are 22px, 8px apart */
+export const DIE_SIZE = 22
+const DIE_STEP = DIE_SIZE + 8
+
+/** Is this point on the table (felt or rail)? It's a rounded rectangle 900×460 at (190, 82) */
+function onTable(x: number, y: number) {
+  const cx = Math.min(Math.max(x, 420), 860)
+  return (x - cx) ** 2 / 450 ** 2 + (y - 312) ** 2 / 230 ** 2 <= 1 && y >= 84 && y <= 540
+}
+
+const diceRows = new Map<string, Point>()
+
+/**
+ * Where the row of dice still to be won goes (its centre): on the table, clear of every plate, everyone's
+ * cards, the board, the bets, the dealer button and the pot, as close as it can be to the middle of the top
+ * rail. Worked out once per table layout. Checked for 2 to 9 players in the tests.
+ */
+export function diceRow(count: number, spots: Point[], viewerSeated: boolean): Point {
+  const key = `${count}-${spots.length}-${viewerSeated}`
+  const cached = diceRows.get(key)
+  if (cached) return cached
+  const halfW = (count * DIE_STEP - 8) / 2
+  const half = DIE_SIZE / 2
+  const space = 6
+  const blocked = taken(spots, viewerSeated)
+  spots.forEach((_, i) => {
+    const d = dealerPosition(spots, i, viewerSeated)
+    blocked.push([d.x - DEALER_BUTTON_SIZE / 2, d.y - DEALER_BUTTON_SIZE / 2, d.x + DEALER_BUTTON_SIZE / 2, d.y + DEALER_BUTTON_SIZE / 2])
+  })
+  blocked.push(POT_BOX)
+  let best: Point = { x: 640, y: 96 }
+  let bestDistance = Infinity
+  for (let y = 96; y < 540; y += 2) {
+    for (let x = 200; x < 1080; x += 2) {
+      const distance = Math.hypot(x - 640, (y - 96) * 2)
+      if (distance >= bestDistance) continue
+      const [l, t, r, b] = [x - halfW, y - half, x + halfW, y + half]
+      if (![[l, t], [r, t], [l, b], [r, b]].every(([px, py]) => onTable(px, py))) continue
+      const box: Box = [l - space, t - space, r + space, b + space]
+      if (blocked.some((other) => overlaps(box, other))) continue
+      best = { x, y }
+      bestDistance = distance
+    }
+  }
+  diceRows.set(key, best)
+  return best
+}
+
+/** The pot amount under the board ("Pot: £1.20", or who won) */
+const POT_BOX: Box = [520, 352, 760, 384]
+
+/** Dice i of `count` in the row centred on `row` */
+export function dieSlot(i: number, count: number, row: Point): Point {
+  return { x: Math.round(row.x + (i - (count - 1) / 2) * DIE_STEP), y: row.y }
+}
+/** A dice someone has won sits in their name plate, at the right end of the line with their stack */
+export function dieAtPlate(seat: Point): Point {
+  return { x: seat.x + 88, y: seat.y + 18 }
+}
+
+type NitView = { count: number; holders: string[] }
+
+/**
+ * The dice to draw, and who holds each (holders[i] has dice i; the rest are still on the rail).
+ * Dice won in this hand stay on the rail until the table has shown the pot being paid, and a round that
+ * ended this hand stays as it ended until the next hand starts a new one. Between rounds (or before the
+ * first hand) the dice for the players ready to play are laid out.
+ */
+export function nitView(
+  table: { nit_game: boolean; nit_round: unknown },
+  hand: Pick<PublicHand, 'side'> | null,
+  paidOut: boolean,
+  ready: number,
+): NitView | null {
+  if (!table.nit_game) return null
+  const side = hand?.side ?? []
+  const lost = side.find((e) => e.type === 'nit_lost')
+  const round = lost ?? (table.nit_round as { players: string[]; dice: string[] } | null)
+  if (!round) return { count: Math.max(0, ready - 1), holders: [] }
+  const wonNow = new Set(side.flatMap((e) => (e.type === 'dice' ? [e.playerId] : [])))
+  return {
+    count: Math.max(0, round.players.length - 1),
+    holders: paidOut ? round.dice : round.dice.filter((id) => !wonNow.has(id)),
+  }
+}
+
+type Side = PublicHand['side'][number]
+
+/** What a mini game did, for the announcement on the table: a headline and a line under it */
+export function sideAnnouncements(side: Side[], name: (id: string) => string, chips: (n: number) => string) {
+  const out: { title: string; detail: string }[] = []
+  for (const e of side) {
+    if (e.type === 'dice') continue
+    const each = chips(e.payments[0]?.amount ?? 0)
+    // each payer's shortfall, added up (one line however many people they had to pay)
+    const short = new Map<string, number>()
+    for (const p of e.payments) if (p.short > 0) short.set(p.from, (short.get(p.from) ?? 0) + p.short)
+    const shortText = [...short].map(([id, n]) => ` ${name(id)} was ${chips(n)} short: added to their buy-in.`).join('')
+    if (e.type === 'seven_two') {
+      out.push({ title: `7-2! ${name(e.winner)} wins with ${cardsText(e.cards)}`, detail: `Everyone in the hand pays them ${each}.${shortText}` })
+    } else {
+      out.push({ title: `Dice game over: ${name(e.loser)} loses`, detail: `${name(e.loser)} pays everyone else ${each}.${shortText}` })
+    }
+  }
+  return out
+}
+
+/** Every mini game payment in a hand, in order, for the chips that fly from payer to payee */
+export function sidePayments(side: Side[]) {
+  return side.flatMap((e) => (e.type === 'dice' ? [] : e.payments))
+}
+
+/** What each player paid out of their stack in a hand's mini games (the short part went on their buy-in) */
+export function sidePaidOut(side: Side[]) {
+  const paid = new Map<string, number>()
+  for (const p of sidePayments(side)) paid.set(p.from, (paid.get(p.from) ?? 0) + p.amount)
+  return paid
+}
+
+/** The mini games' lines for the hand log */
+function sideLines(side: Side[], name: (id: string) => string, chips: (n: number) => string) {
+  const lines: { text: string; amount: string; heading?: boolean }[] = []
+  for (const e of side) {
+    if (e.type === 'dice') {
+      lines.push({ text: `${name(e.playerId)} wins a dice`, amount: '' })
+      continue
+    }
+    lines.push({
+      text: e.type === 'seven_two' ? `7-2 game  ${name(e.winner)} wins with ${cardsText(e.cards)}` : `Dice game  ${name(e.loser)} loses`,
+      amount: '',
+      heading: true,
+    })
+    for (const p of e.payments) {
+      lines.push({ text: `${name(p.from)} pays ${name(p.to)}`, amount: chips(p.amount) })
+      if (p.short) lines.push({ text: `${chips(p.short)} of it added to ${name(p.from)}'s buy-in`, amount: '' })
+    }
+  }
+  return lines
+}
+
 /** One hand log line: "Bo raises to" + "60p" */
 export function logLine(entry: Log, name: (id: string) => string, chips: (n: number) => string): { text: string; amount: string } {
   const who = name(entry.playerId)
@@ -234,6 +406,7 @@ export function handLog(hand: PublicHand, name: (id: string) => string, chips: (
     if (hand.result?.shown[id]) continue
     lines.push({ text: `${name(id)} shows ${cardsText(cards.filter((c) => c !== null))}`, amount: '' })
   }
+  lines.push(...sideLines(hand.side ?? [], name, chips))
   return lines
 }
 
