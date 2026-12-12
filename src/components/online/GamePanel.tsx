@@ -369,7 +369,7 @@ function SettingsTab({
         >
           <Switch label="Nit game" on={table.nit_game && !round?.last} disabled={!me || busy} onChange={(on) => command({ type: 'side_games', nit: on })} />
         </SettingRow>
-        <SettingRow title="7-2 game" detail={`Win a pot outright (not a split) with 7-2 offsuit and everyone in the hand pays you ${stake}.`}>
+        <SettingRow title="7-2 game" detail={`Win a pot outright (not a split) with 7-2 (suited or not) and everyone in the hand pays you ${stake}.`}>
           <Switch label="7-2 game" on={table.seven_two_game} disabled={!me || busy} onChange={(on) => command({ type: 'side_games', sevenTwo: on })} />
         </SettingRow>
         <p className="text-[12px] text-[#9ca3af]">

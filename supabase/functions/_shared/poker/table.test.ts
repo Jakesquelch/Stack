@@ -15,7 +15,7 @@ import {
   SIDE_GAME_STAKE,
   STANDARD_SETTINGS,
   TableError,
-  isSevenTwoOffsuit,
+  isSevenTwo,
 } from './table.ts'
 import { seededRandom } from './testing.ts'
 
@@ -665,11 +665,13 @@ describe('mini games', () => {
   const stacks = (t: ReturnType<typeof setup>) => Object.fromEntries(t.table.seats.map((s) => [s.playerId, s.stack]))
   const chipsOk = (t: ReturnType<typeof setup>) => expect(results(t.table).reduce((sum, r) => sum + r.net, 0)).toBe(0)
 
-  it('knows 7-2 offsuit', () => {
-    expect(isSevenTwoOffsuit(['7h', '2c'])).toBe(true)
-    expect(isSevenTwoOffsuit(['2d', '7s'])).toBe(true)
-    expect(isSevenTwoOffsuit(['7h', '2h'])).toBe(false)
-    expect(isSevenTwoOffsuit(['7h', '3c'])).toBe(false)
+  it('knows 7-2, suited or offsuit', () => {
+    expect(isSevenTwo(['7h', '2c'])).toBe(true)
+    expect(isSevenTwo(['2d', '7s'])).toBe(true)
+    expect(isSevenTwo(['7h', '2h'])).toBe(true)
+    expect(isSevenTwo(['2s', '7s'])).toBe(true)
+    expect(isSevenTwo(['7h', '3c'])).toBe(false)
+    expect(isSevenTwo(['7h', '7c'])).toBe(false)
   })
 
   it('7-2: winning with 7-2 offsuit makes everyone else dealt in pay, and turns the cards over', () => {
@@ -692,12 +694,17 @@ describe('mini games', () => {
     chipsOk(t)
   })
 
-  it('7-2: suited, or off, pays nothing', () => {
+  it('7-2: suited pays too', () => {
     const t = table(['a', 'b'], { sevenTwo: true })
     giveCards(t, 'a', ['7h', '2h'])
     winHand(t, 'a')
-    expect(t.table.hand!.side).toEqual([])
+    expect(t.table.hand!.side).toEqual([
+      { type: 'seven_two', winner: 'a', cards: ['7h', '2h'], payments: [{ from: 'b', to: 'a', amount: SIDE_GAME_STAKE, short: 0 }] },
+    ])
+    chipsOk(t)
+  })
 
+  it('7-2: with the game off, pays nothing', () => {
     const off = table(['a', 'b'], {})
     giveCards(off, 'a', ['7h', '2c'])
     winHand(off, 'a')

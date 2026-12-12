@@ -20,7 +20,7 @@
  * Mini games (side games), switched on and off by anyone seated. Both pay SIDE_GAME_STAKE a player.
  * A hand plays by the mini games that were on when it was dealt: switching one on or off mid-hand counts
  * from the next hand, so nobody can dodge (or claim) a payout once they've seen their cards.
- * - 7-2 game: win a pot outright (not a split) holding 7-2 offsuit and everyone else dealt in pays you.
+ * - 7-2 game: win a pot outright (not a split) holding 7-2 (suited or offsuit) and everyone else dealt in pays you.
  *   The cards are turned over for you, as proof.
  * - Nit game (dice): a round starts with the players dealt the next hand, and one dice fewer than there
  *   are of them. Winning a pot outright (not a split) without a dice takes one. When only one player is
@@ -126,7 +126,7 @@ export type Payment = { from: string; to: string; amount: number; short: number 
 export type SideEvent =
   /** Won a dice in the nit game */
   | { type: 'dice'; playerId: string }
-  /** Won a pot outright with 7-2 offsuit: everyone else dealt in pays them */
+  /** Won a pot outright with 7-2 (suited or offsuit): everyone else dealt in pays them */
   | { type: 'seven_two'; winner: string; cards: Card[]; payments: Payment[] }
   /** The last player without a dice pays everyone else in the round. `players` and `dice` are the round as it ended */
   | { type: 'nit_lost'; loser: string; players: string[]; dice: string[]; payments: Payment[] }
@@ -546,11 +546,10 @@ function endHand(t: Table, ctx: Context) {
   t.nextHandAt = ctx.now + nextHandDelay(h.engine, h.side)
 }
 
-/** 7-2 offsuit, either way round */
-export function isSevenTwoOffsuit(hole: Card[]): boolean {
+/** 7-2, suited or offsuit, either way round */
+export function isSevenTwo(hole: Card[]): boolean {
   if (hole.length !== 2) return false
-  const ranks = hole.map((c) => c[0]).sort().join('')
-  return ranks === '27' && hole[0][1] !== hole[1][1]
+  return hole.map((c) => c[0]).sort().join('') === '27'
 }
 
 /** Pays the mini games for the hand that just ended (see the rules at the top) */
@@ -566,7 +565,7 @@ function sideGames(t: Table) {
 
   if (h.games.sevenTwo) {
     for (const w of soleWinners) {
-      if (!isSevenTwoOffsuit(w.hole)) continue
+      if (!isSevenTwo(w.hole)) continue
       const payments = e.players.filter((p) => p.id !== w.id).map((p) => pay(t, p.id, w.id))
       h.side.push({ type: 'seven_two', winner: w.id, cards: w.hole.slice(), payments })
       // the proof: turned over for everyone (it may have won without a showdown)
