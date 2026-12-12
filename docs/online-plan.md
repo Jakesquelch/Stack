@@ -73,6 +73,11 @@ On a laptop the tab title also flashes **● Your turn** so you notice from anot
   - Sitting out never dodges the blinds: when you come back you **post the big blind** before you're dealt in, whichever way you sat out.
 - **Leave table:** your stack is locked in as your cash-out (like cashing out early on game night). If you leave mid-hand you fold first.
 
+### Table chat
+- A small chat button next to mute in the top bar. It opens a compact panel under the top bar: the last 50 messages and a box to type in (Enter sends, Esc closes). Anyone at the table can chat, watchers included.
+- While it's closed, a new message from someone else shows for 5s under the button, and the button keeps a count of messages you haven't seen. Messages from before you arrived don't count.
+- Messages are 1 to 200 characters and can only be sent while the table is open. Typing in the chat never triggers the F / C / R shortcuts.
+
 ### Ending the session
 - The host (whoever created the table) taps **End session**, only between hands.
 - Everyone still seated is cashed out at their current stack.
@@ -220,6 +225,15 @@ create table online_actions (
   created_at  timestamptz not null default now(),
   primary key (hand_id, seq)
 );
+
+-- table chat. Members read it; the only way to write is send_chat(table_id, body), which fills in the sender
+create table online_chat (
+  id          bigint generated always as identity primary key,
+  table_id    uuid not null references online_tables(id) on delete cascade,
+  player_id   uuid not null references players(id),
+  body        text not null check (char_length(body) between 1 and 200),
+  created_at  timestamptz not null default now()
+);
 ```
 
 ### Real mode reuses the game-night tables
@@ -231,6 +245,7 @@ create table online_actions (
 
 ### RLS
 - `online_tables`, `online_seats`, `online_hands`, `online_actions`: members can **read**. No writes from the API; only the Edge Function writes.
+- `online_chat`: members can **read**; writes only through `send_chat` (`security definer`), which sets the sender to your player.
 - `online_hand_secrets`: RLS on, no policies.
 - `my_hole_cards(hand_id)`: `security definer`, returns `hole_cards ->> (my player id)` only.
 - **Must-have test:** signed in as player A, try to read B's cards through every route (table select, Realtime, `my_hole_cards` with another hand) and confirm nothing comes back.
@@ -368,5 +383,4 @@ How it's built:
 
 ### Later: game profiles
 v1 ships one built-in profile: **Standard** (10p/20p, £15–£30, £20 default buy-in, 30s turns, 60s time bank). Later, a `table_profiles` table (name, blinds, buy-in range, default buy-in, turn seconds, time bank) lets you choose a profile when creating a table, e.g. "Low stakes" or "High roller", probably editable by the admin. Every setting is already stored on `online_tables` rather than hard-coded, so adding this later only means adding the profile picker, not reworking the engine.
-- Chat (the group chat already exists)
 - Run it twice, straddles, missed-blind rules

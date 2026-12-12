@@ -248,6 +248,53 @@ export type Database = {
           },
         ]
       }
+      online_chat: {
+        Row: {
+          body: string
+          created_at: string
+          id: number
+          player_id: string
+          table_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          body: string
+          created_at?: string
+          id?: never
+          player_id: string
+          table_id: string
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          id?: never
+          player_id?: string
+          table_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "online_chat_player_id_fkey"
+            columns: ["player_id"]
+            isOneToOne: false
+            referencedRelation: "leaderboard"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_chat_player_id_fkey"
+            columns: ["player_id"]
+            isOneToOne: false
+            referencedRelation: "players"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "online_chat_table_id_fkey"
+            columns: ["table_id"]
+            isOneToOne: false
+            referencedRelation: "online_tables"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       online_hand_secrets: {
         Row: {
           hand: NonNullable<Json>
@@ -694,6 +741,10 @@ export type Database = {
         Returns: number
       }
       remove_game: { Args: { game_id: string }; Returns: undefined }
+      send_chat: {
+        Args: { body: string; table_id: string }
+        Returns: undefined
+      }
       set_regular: {
         Args: { player_id: string; regular: boolean }
         Returns: undefined

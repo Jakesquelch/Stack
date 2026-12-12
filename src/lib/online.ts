@@ -167,6 +167,69 @@ export function useHandHistory(tableId: string, latestFinished: number | null): 
   }
 }
 
+// ---------------------------------------------------------------- chat
+
+/** The longest chat message (the database refuses longer) */
+export const CHAT_MAX = 200
+/** How many recent messages the chat shows */
+const CHAT_KEEP = 50
+
+export type ChatMessage = Pick<Tables<'online_chat'>, 'id' | 'player_id' | 'body' | 'created_at'>
+/** The table chat, oldest first (see TableView's `chat`). `send` throws if the message is refused */
+export type TableChat = { messages: ChatMessage[]; loaded: boolean; failed: boolean; send: (body: string) => Promise<void> }
+
+const keepLatest = (messages: ChatMessage[]) => messages.sort((a, b) => a.id - b.id).slice(-CHAT_KEEP)
+
+/** The table's chat: the latest messages, kept live with Realtime */
+export function useChat(tableId: string): TableChat {
+  const queryClient = useQueryClient()
+  // its own key, so the refetch after every poker command leaves the chat alone
+  const queryKey = ['online-chat', tableId]
+  const q = useQuery({
+    queryKey,
+    queryFn: async () =>
+      keepLatest(
+        must(
+          await supabase
+            .from('online_chat')
+            .select('id, player_id, body, created_at')
+            .eq('table_id', tableId)
+            .order('id', { ascending: false })
+            .limit(CHAT_KEEP),
+        ) as ChatMessage[],
+      ),
+  })
+
+  useEffect(() => {
+    const key = ['online-chat', tableId]
+    const channel = supabase
+      .channel(`online-chat-${tableId}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'online_chat', filter: `table_id=eq.${tableId}` }, (p) => {
+        const row = p.new as ChatMessage
+        if (!row?.id) return
+        queryClient.setQueryData(key, (old: ChatMessage[] | undefined) =>
+          old?.some((m) => m.id === row.id) ? old : keepLatest([...(old ?? []), row]),
+        )
+      })
+      // after (re)connecting, catch up on anything missed while away
+      .subscribe((status) => status === 'SUBSCRIBED' && queryClient.invalidateQueries({ queryKey: key }))
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [tableId, queryClient])
+
+  return {
+    messages: q.data ?? [],
+    loaded: q.isSuccess,
+    failed: q.isError,
+    send: async (body) => {
+      must(await supabase.rpc('send_chat', { table_id: tableId, body }))
+      // shows straight away, even if the live update is slow
+      void queryClient.invalidateQueries({ queryKey })
+    },
+  }
+}
+
 /** My two cards for a hand (null if I'm not in it) */
 export function useMyCards(handId: string | undefined, inHand: boolean) {
   return useQuery({

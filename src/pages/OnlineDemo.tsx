@@ -18,7 +18,7 @@ import {
 } from '../../supabase/functions/_shared/poker/table.ts'
 import { TableView } from '../components/online/TableView'
 import { usePlayerNames } from '../lib/api'
-import { type PublicHand, PokerCommandError } from '../lib/online'
+import { type ChatMessage, type PublicHand, PokerCommandError, type TableChat } from '../lib/online'
 
 const BOTS = [
   { id: 'demo-alice', name: 'Alice' },
@@ -26,6 +26,7 @@ const BOTS = [
   { id: 'demo-cy', name: 'Cy' },
 ]
 type Style = 'normal' | 'loose' | 'shove'
+const BOT_REPLIES = ['nh', 'lol', 'gg', 'unlucky', 'ship it', 'not again', 'I had it', 'wp']
 
 const ctx = (): Context => ({
   now: Date.now(),
@@ -77,6 +78,7 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
   const [startedAt, setStartedAt] = useState(() => new Date().toISOString())
   // finished hands, newest first, for the hand history (the real table reads them from the database)
   const [finished, setFinished] = useState<PublicHand[]>([])
+  const chat = useDemoChat(myPlayerId)
   const latest = useRef(table)
   useEffect(() => {
     latest.current = table
@@ -162,6 +164,7 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
       }}
       onBack={() => navigate('/online')}
       history={{ hands: finished, hasMore: false, loading: false, failed: false, loadMore: () => {} }}
+      chat={chat}
       extra={
         // folds away so it doesn't cover the seat on the left (on the right it would cover the game settings panel)
         <details className="group absolute top-[64px] left-3 z-[12] w-[180px] rounded-xl border border-[#3a3c40] bg-[#141516]/90 p-3 text-[13px]">
@@ -220,4 +223,24 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
       }
     />
   )
+}
+
+/** The demo's chat, kept in the browser: a bot sometimes answers you */
+function useDemoChat(myPlayerId: string): TableChat {
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const nextId = useRef(1)
+  const say = (playerId: string, body: string) =>
+    setMessages((m) => [...m, { id: nextId.current++, player_id: playerId, body, created_at: new Date().toISOString() }])
+  return {
+    messages,
+    loaded: true,
+    failed: false,
+    send: async (body) => {
+      say(myPlayerId, body)
+      if (Math.random() < 0.6) {
+        const bot = BOTS[Math.floor(Math.random() * BOTS.length)]
+        setTimeout(() => say(bot.id, BOT_REPLIES[Math.floor(Math.random() * BOT_REPLIES.length)]), 1200 + Math.random() * 1500)
+      }
+    },
+  }
 }

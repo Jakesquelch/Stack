@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router'
 import { GOLD_BUTTON } from '../components/online/BuyInDialog'
 import { Room, TableView } from '../components/online/TableView'
 import { usePlayerNames } from '../lib/api'
-import { pokerCommand, useHandHistory, useMyCards, useOpenTable, useServerClock, useTable, useTicker } from '../lib/online'
+import { pokerCommand, useChat, useHandHistory, useMyCards, useOpenTable, useServerClock, useTable, useTicker } from '../lib/online'
 
 /** /online/table: finds the open table, then shows it full screen */
 export function OnlineTablePage({ myPlayerId }: { myPlayerId: string }) {
@@ -42,7 +42,9 @@ function OnlineTable({ tableId, myPlayerId }: { tableId: string; myPlayerId: str
   const h = hand.data?.state ?? null
   const inHand = !!h?.players.some((p) => p.id === myPlayerId)
   const myCards = useMyCards(hand.data?.id, inHand)
-  const nameOf = usePlayerNames((seats.data ?? []).map((s) => s.player_id))
+  const chat = useChat(tableId)
+  // watchers can chat too, so look up everyone who has
+  const nameOf = usePlayerNames([...(seats.data ?? []).map((s) => s.player_id), ...chat.messages.map((m) => m.player_id)])
   const latestFinished = h ? (h.finished ? h.handNo : h.handNo > 1 ? h.handNo - 1 : null) : null
   const history = useHandHistory(tableId, latestFinished)
 
@@ -83,6 +85,7 @@ function OnlineTable({ tableId, myPlayerId }: { tableId: string; myPlayerId: str
       }}
       onBack={() => navigate('/')}
       history={history}
+      chat={chat}
     />
   )
 }

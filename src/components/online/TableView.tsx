@@ -5,7 +5,17 @@ import type { LogEntry } from '../../../supabase/functions/_shared/poker/engine.
 import { DEFAULT_BUY_IN } from '../../../supabase/functions/_shared/poker/table.ts'
 import { showError } from '../../lib/errors'
 import { parsePounds } from '../../lib/money'
-import { chipFormatter, type HandHistory, type OnlineSeat, type OnlineTable, PokerCommandError, type PublicHand, stakes, useNow } from '../../lib/online'
+import {
+  chipFormatter,
+  type HandHistory,
+  type OnlineSeat,
+  type OnlineTable,
+  PokerCommandError,
+  type PublicHand,
+  stakes,
+  type TableChat,
+  useNow,
+} from '../../lib/online'
 import { isMuted, play, setMuted, unlockSound } from '../../lib/sounds'
 import { type Pending, pendingEntry, withPending } from '../../lib/tableStory'
 import {
@@ -26,8 +36,10 @@ import {
   sidePayments,
   STAGE,
 } from '../../lib/tableView'
+import { useChatAlerts } from '../../lib/useChatAlerts'
 import { useStory } from '../../lib/useStory'
 import { ActionBar, type BetAction, ShowBar } from './ActionBar'
+import { ChatButton, ChatPanel, ChatPreview } from './Chat'
 import { BuyInDialog, GOLD_BUTTON, LoungeDialog, PLAIN_BUTTON } from './BuyInDialog'
 import { GamePanel, PANEL_WIDTH, type PanelTab } from './GamePanel'
 import { BetChip, NamePlate, PaidOut, PayoutChips, type PlateInfo } from './NamePlate'
@@ -144,6 +156,7 @@ export function TableView({
   send,
   onBack,
   history,
+  chat,
   extra,
 }: {
   table: TableInfo
@@ -158,6 +171,8 @@ export function TableView({
   onBack: () => void
   /** Finished hands for the game settings panel's hand history */
   history: HandHistory
+  /** The table chat */
+  chat: TableChat
   /** Anything else to draw on the stage (the demo's controls) */
   extra?: ReactNode
 }) {
@@ -204,6 +219,8 @@ export function TableView({
   const [panelTab, setPanelTab] = useState<PanelTab>('hand')
   const [drawerOpen, setDrawerOpen] = useState(true)
   const [muted, setMutedState] = useState(isMuted)
+  const [chatOpen, setChatOpen] = useState(false)
+  const chatAlerts = useChatAlerts(chat, chatOpen, myPlayerId)
 
   // ---- sounds: browsers only allow them after a click, so any click on the table unlocks them
   useEffect(() => {
@@ -380,7 +397,10 @@ export function TableView({
           <button
             aria-label="Menu"
             aria-expanded={dialog === 'menu'}
-            onClick={() => setDialog(dialog === 'menu' ? null : 'menu')}
+            onClick={() => {
+              setDialog(dialog === 'menu' ? null : 'menu')
+              setChatOpen(false)
+            }}
             className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border-2 border-[#e5e7eb] text-[#e5e7eb]"
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
@@ -402,6 +422,14 @@ export function TableView({
               {muted ? <path d="M22 9l-6 6M16 9l6 6" /> : <path d="M15.5 8.5a5 5 0 010 7" />}
             </svg>
           </button>
+          <ChatButton
+            open={chatOpen}
+            unseen={chatAlerts.unseen}
+            onClick={() => {
+              setChatOpen(!chatOpen)
+              if (dialog === 'menu') setDialog(null)
+            }}
+          />
         </div>
         <div className="text-[17px] font-semibold text-[#f9fafb]">
           Stack Online · {stakes(t)}
@@ -422,6 +450,11 @@ export function TableView({
           Game settings
         </button>
       </div>
+
+      <AnimatePresence>
+        {chatOpen && <ChatPanel chat={chat} name={nameOf} myPlayerId={myPlayerId} onClose={() => setChatOpen(false)} />}
+      </AnimatePresence>
+      {!chatOpen && dialog !== 'menu' && <ChatPreview message={chatAlerts.preview} name={nameOf} onOpen={() => setChatOpen(true)} />}
 
       {dialog === 'menu' && (
         <div className="absolute top-[56px] left-2 z-[16] flex w-60 flex-col rounded-xl border border-[#3a3c40] bg-[#1b1c1e] p-1.5 shadow-[0_16px_40px_rgba(0,0,0,0.6)]" role="menu">
