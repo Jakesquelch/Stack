@@ -196,6 +196,41 @@ export function useHandHistory(tableId: string, latestFinished: number | null): 
   }
 }
 
+/** The most hands the mini games history loads: far more than a session's mini game payouts */
+const MINI_GAMES_KEEP = 500
+
+/** Finished hands where a mini game did something, newest first (see TableView's `miniGames`) */
+export type MiniGameHistory = { hands: PublicHand[]; loading: boolean; failed: boolean }
+
+/**
+ * The table's finished hands with mini game events (dice won, 7-2 wins, dice games lost), newest first.
+ * Reloads when `latestFinished` changes, so a payout appears as its hand ends.
+ */
+export function useMiniGameHistory(tableId: string, latestFinished: number | null): MiniGameHistory {
+  const q = useQuery({
+    queryKey: ['online', tableId, 'mini-games', latestFinished],
+    enabled: latestFinished !== null,
+    queryFn: async () =>
+      (
+        must(
+          await supabase
+            .from('online_hands')
+            .select('state')
+            .eq('table_id', tableId)
+            .eq('finished', true)
+            // hands from before mini games have no side at all, which this leaves out too
+            .neq('state->side', '[]')
+            .order('hand_no', { ascending: false })
+            .limit(MINI_GAMES_KEEP),
+        ) as { state: PublicHand }[]
+      ).map((r) => r.state),
+    // keep showing the last list while the next loads
+    placeholderData: (previous) => previous,
+    staleTime: Infinity,
+  })
+  return { hands: q.data ?? [], loading: q.isFetching, failed: q.isError }
+}
+
 // ---------------------------------------------------------------- chat
 
 /** The longest chat message (the database refuses longer) */

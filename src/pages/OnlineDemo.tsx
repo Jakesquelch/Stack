@@ -193,6 +193,7 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
       }}
       onBack={() => navigate('/online')}
       history={{ hands: finished, hasMore: false, loading: false, failed: false, loadMore: () => {} }}
+      miniGames={{ hands: finished.filter((h) => h.side.length > 0), loading: false, failed: false }}
       chat={chat}
       extra={
         // folds away so it doesn't cover the seat on the left (on the right it would cover the game settings panel)

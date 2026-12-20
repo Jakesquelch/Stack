@@ -1,15 +1,16 @@
 import { type ReactNode, useState } from 'react'
 import { SIDE_GAME_STAKE, SIDE_GAME_STAKES } from '../../../supabase/functions/_shared/poker/table.ts'
-import { type HandHistory, type PublicHand, smallChipFormatter, useNow } from '../../lib/online'
-import { durationText, handLog, signed, standings } from '../../lib/tableView'
+import { type HandHistory, type MiniGameHistory, type PublicHand, smallChipFormatter, useNow } from '../../lib/online'
+import { cardsText, durationText, handLog, miniGamePayouts, miniGameTotals, payoutText, signed, standings } from '../../lib/tableView'
 import { MiniBoard } from './PlayingCard'
 import type { SeatInfo, TableInfo } from './TableView'
 
-export type PanelTab = 'hand' | 'history' | 'session' | 'settings'
+export type PanelTab = 'hand' | 'history' | 'session' | 'mini_games' | 'settings'
 const TABS: { id: PanelTab; label: string }[] = [
   { id: 'hand', label: 'Hand' },
   { id: 'history', label: 'History' },
   { id: 'session', label: 'Session' },
+  { id: 'mini_games', label: 'Minis' },
   { id: 'settings', label: 'Settings' },
 ]
 
@@ -26,6 +27,7 @@ export function GamePanel({
   hand,
   board,
   history,
+  miniGames,
   table,
   seats,
   myPlayerId,
@@ -43,6 +45,7 @@ export function GamePanel({
   /** The board as the table is showing it (so a run-out isn't given away early) */
   board: string[]
   history: HandHistory
+  miniGames: MiniGameHistory
   table: TableInfo
   seats: SeatInfo[]
   myPlayerId: string
@@ -92,6 +95,7 @@ export function GamePanel({
         {tab === 'hand' && <HandTab hand={hand} board={board} name={name} chips={chips} />}
         {tab === 'history' && <HistoryTab history={history} current={hand} name={name} chips={chips} />}
         {tab === 'session' && <SessionTab table={table} seats={seats} hand={hand} myPlayerId={myPlayerId} name={name} chips={chips} serverNow={serverNow} />}
+        {tab === 'mini_games' && <MiniGamesTab miniGames={miniGames} current={hand} myPlayerId={myPlayerId} name={name} table={table} />}
         {tab === 'settings' && <SettingsTab table={table} seats={seats} myPlayerId={myPlayerId} busy={busy} command={command} />}
       </div>
     </aside>
@@ -298,6 +302,98 @@ function SessionTab({
           <p className="text-[14px] text-[#c4c7cc]">Nobody has bought in yet.</p>
         )}
         <p className="text-[12px] text-[#9ca3af]">Chips bet in a hand count as yours until it ends.</p>
+      </section>
+    </div>
+  )
+}
+
+function MiniGamesTab({
+  miniGames,
+  current,
+  myPlayerId,
+  name,
+  table,
+}: {
+  miniGames: MiniGameHistory
+  current: PublicHand | null
+  myPlayerId: string
+  name: (id: string) => string
+  table: TableInfo
+}) {
+  // mini game amounts as "25p" rather than "£0.25"
+  const amount = smallChipFormatter(table.mode)
+  // the hand that's just ended may not have reloaded yet: use the live copy
+  const hands = miniGames.hands.filter((h) => h.handNo !== current?.handNo)
+  if (current?.finished && current.side.length) hands.push(current)
+  const payouts = miniGamePayouts(hands)
+  const totals = miniGameTotals(payouts)
+  if (!payouts.length) {
+    return (
+      <p className="mt-2 text-[15px] text-[#c4c7cc]">
+        {miniGames.failed
+          ? "Couldn't load the mini games."
+          : miniGames.loading && !miniGames.hands.length
+            ? 'Loading…'
+            : 'Nobody has paid out on a mini game yet. Turn them on in Settings.'}
+      </p>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-5">
+      <section className="flex flex-col gap-2">
+        <h3 className={SECTION_TITLE}>Totals</h3>
+        <table className="w-full text-[14px]">
+          <thead>
+            <tr className="text-[12px] text-[#9ca3af]">
+              <th className="pb-1.5 text-left font-semibold">Player</th>
+              <th className="pb-1.5 text-right font-semibold">Paid</th>
+              <th className="pb-1.5 text-right font-semibold">Won</th>
+              <th className="pb-1.5 text-right font-semibold">+/−</th>
+            </tr>
+          </thead>
+          <tbody>
+            {totals.map((r) => (
+              <tr key={r.playerId} className="border-t border-[#26272a]">
+                <td className="max-w-[120px] truncate py-2 pr-2">
+                  {name(r.playerId)}
+                  {r.playerId === myPlayerId && <span className="text-[#9ca3af]"> (you)</span>}
+                </td>
+                <td className="py-2 text-right text-[#c4c7cc]">{amount(r.paid)}</td>
+                <td className="py-2 text-right text-[#c4c7cc]">{amount(r.received)}</td>
+                <td className="py-2 text-right font-semibold" style={{ color: r.net > 0 ? '#7fdc95' : r.net < 0 ? '#fca5a5' : '#d1d5db' }}>
+                  {signed(r.net, amount)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+
+      <section className="flex flex-col gap-2">
+        <h3 className={SECTION_TITLE}>Payouts</h3>
+        <ol className="flex flex-col gap-2.5">
+          {payouts.map((p) => {
+            // each payer's shortfall, added up
+            const short = new Map<string, number>()
+            for (const x of p.payments) if (x.short > 0) short.set(x.from, (short.get(x.from) ?? 0) + x.short)
+            return (
+              <li key={`${p.handNo}-${p.game}`} className="flex flex-col gap-1 rounded-[10px] border border-[#2b2d31] bg-[#1b1c1e] p-3">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-[15px] font-bold text-[#f1e7b8]">
+                    {p.game === 'seven_two' ? `7-2: ${name(p.player)} won with ${cardsText(p.cards)}` : `Dice game: ${name(p.player)} lost`}
+                  </span>
+                  <span className="shrink-0 text-[13px] text-[#9ca3af]">Hand #{p.handNo}</span>
+                </div>
+                <span className="text-[14px] text-[#e5e7eb]">{payoutText(p, name, amount)}</span>
+                {[...short].map(([id, n]) => (
+                  <span key={id} className="text-[13px] text-[#9ca3af]">
+                    {name(id)} was {amount(n)} short: added to their buy-in.
+                  </span>
+                ))}
+              </li>
+            )
+          })}
+        </ol>
       </section>
     </div>
   )

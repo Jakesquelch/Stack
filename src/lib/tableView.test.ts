@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   betPosition, cardFace, clampBet, betBox, clockInfo, DEALER_BUTTON_SIZE, dealerPosition, diceRow, dieAtPlate, dieSlot, DIE_SIZE, durationText, handLog, mmss,
-  nitView, presets, seatPositions, sideAnnouncements, sidePaidOut, sidePayments, signed, standings, taken,
+  miniGamePayouts, miniGameTotals, namesText, nitView, payoutText, presets, seatPositions, sideAnnouncements, sidePaidOut, sidePayments, signed,
+  standings, taken,
 } from './tableView'
 
 describe('seat positions', () => {
@@ -260,6 +261,60 @@ describe('mini games in the log and on the table', () => {
     }
   })
 
+})
+
+describe('mini game history', () => {
+  const up = (id: string) => id.toUpperCase()
+  const pence = (n: number) => `${n}p`
+  const sevenTwo = {
+    type: 'seven_two' as const,
+    winner: 'a',
+    cards: ['7h', '2c'],
+    payments: [
+      { from: 'b', to: 'a', amount: 50, short: 0 },
+      { from: 'c', to: 'a', amount: 50, short: 0 },
+    ],
+  }
+  const lost = {
+    type: 'nit_lost' as const,
+    loser: 'c',
+    players: ['a', 'b', 'c'],
+    dice: ['a', 'b'],
+    payments: ['a', 'b'].map((to) => ({ from: 'c', to, amount: 25, short: 0 })),
+  }
+  const hands = [
+    { handNo: 3, side: [{ type: 'dice' as const, playerId: 'b' }] },
+    { handNo: 2, side: [sevenTwo] },
+    { handNo: 7, side: [{ type: 'dice' as const, playerId: 'a' }, lost] },
+    { handNo: 5, side: [] },
+  ]
+
+  it('lists every payout, newest first, skipping dice won', () => {
+    const payouts = miniGamePayouts(hands)
+    expect(payouts.map((p) => [p.handNo, p.game, p.player, p.each])).toEqual([
+      [7, 'dice', 'c', 25],
+      [2, 'seven_two', 'a', 50],
+    ])
+    expect(payouts[1].cards).toEqual(['7h', '2c'])
+  })
+
+  it('adds up who is up and down, biggest winner first', () => {
+    expect(miniGameTotals(miniGamePayouts(hands))).toEqual([
+      { playerId: 'a', paid: 0, received: 125, net: 125 },
+      { playerId: 'b', paid: 50, received: 25, net: -25 },
+      { playerId: 'c', paid: 100, received: 0, net: -100 },
+    ])
+    expect(miniGameTotals([])).toEqual([])
+  })
+
+  it('says who paid whom', () => {
+    const [dice, seven] = miniGamePayouts(hands)
+    expect(payoutText(seven, up, pence)).toBe('B and C paid A 50p each')
+    expect(payoutText(dice, up, pence)).toBe('C paid A and B 25p each')
+    const headsUp = miniGamePayouts([{ handNo: 1, side: [{ ...sevenTwo, payments: [sevenTwo.payments[0]] }] }])[0]
+    expect(payoutText(headsUp, up, pence)).toBe('B paid A 50p')
+    expect(namesText(['a', 'b', 'c'], up)).toBe('A, B and C')
+  })
 })
 
 describe('the session', () => {

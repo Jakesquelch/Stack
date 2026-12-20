@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router'
 import { GOLD_BUTTON } from '../components/online/BuyInDialog'
 import { Room, TableView } from '../components/online/TableView'
 import { usePlayerNames } from '../lib/api'
-import { pokerCommand, useChat, useHandHistory, useMyCards, useOpenTable, useServerClock, useTable, useTicker } from '../lib/online'
+import { pokerCommand, useChat, useHandHistory, useMiniGameHistory, useMyCards, useOpenTable, useServerClock, useTable, useTicker } from '../lib/online'
 
 /** /online/table: finds the open table, then shows it full screen */
 export function OnlineTablePage({ myPlayerId }: { myPlayerId: string }) {
@@ -47,6 +47,7 @@ function OnlineTable({ tableId, myPlayerId }: { tableId: string; myPlayerId: str
   const nameOf = usePlayerNames([...(seats.data ?? []).map((s) => s.player_id), ...chat.messages.map((m) => m.player_id)])
   const latestFinished = h ? (h.finished ? h.handNo : h.handNo > 1 ? h.handNo - 1 : null) : null
   const history = useHandHistory(tableId, latestFinished)
+  const miniGames = useMiniGameHistory(tableId, latestFinished)
 
   const t = table.data
   const deadline = h && !h.finished ? (hand.data?.action_deadline ?? null) : t?.status === 'open' ? (t?.next_hand_at ?? null) : null
@@ -85,6 +86,7 @@ function OnlineTable({ tableId, myPlayerId }: { tableId: string; myPlayerId: str
       }}
       onBack={() => navigate('/')}
       history={history}
+      miniGames={miniGames}
       chat={chat}
     />
   )

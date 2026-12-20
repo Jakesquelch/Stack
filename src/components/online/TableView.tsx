@@ -8,6 +8,7 @@ import { parsePounds } from '../../lib/money'
 import {
   chipFormatter,
   type HandHistory,
+  type MiniGameHistory,
   type OnlineSeat,
   type OnlineTable,
   PokerCommandError,
@@ -158,6 +159,7 @@ export function TableView({
   send,
   onBack,
   history,
+  miniGames,
   chat,
   extra,
 }: {
@@ -173,6 +175,8 @@ export function TableView({
   onBack: () => void
   /** Finished hands for the game settings panel's hand history */
   history: HandHistory
+  /** Finished hands where a mini game did something, for the panel's mini games history */
+  miniGames: MiniGameHistory
   /** The table chat */
   chat: TableChat
   /** Anything else to draw on the stage (the demo's controls) */
@@ -887,6 +891,7 @@ export function TableView({
                 hand={h}
                 board={scene?.board ?? []}
                 history={history}
+                miniGames={miniGames}
                 table={t}
                 seats={allSeats}
                 myPlayerId={myPlayerId}

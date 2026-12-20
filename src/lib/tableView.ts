@@ -417,3 +417,64 @@ export function avatarColor(id: string) {
   for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0
   return colors[h % colors.length]
 }
+
+/** A mini game that paid out: a 7-2 win, or the dice game's loser paying the rest of the round */
+export type MiniGamePayout = {
+  handNo: number
+  game: 'seven_two' | 'dice'
+  /** 7-2: the winner. Dice game: the loser */
+  player: string
+  /** 7-2: the winning cards */
+  cards: string[]
+  /** What each payment was */
+  each: number
+  payments: { from: string; to: string; amount: number; short: number }[]
+}
+
+/** Every mini game payout in these hands, newest first (a hand can have both a 7-2 and a dice game payout) */
+export function miniGamePayouts(hands: Pick<PublicHand, 'handNo' | 'side'>[]): MiniGamePayout[] {
+  const out: MiniGamePayout[] = []
+  for (const h of [...hands].sort((a, b) => b.handNo - a.handNo)) {
+    for (const e of h.side ?? []) {
+      if (e.type === 'dice') continue
+      out.push({
+        handNo: h.handNo,
+        game: e.type === 'seven_two' ? 'seven_two' : 'dice',
+        player: e.type === 'seven_two' ? e.winner : e.loser,
+        cards: e.type === 'seven_two' ? e.cards : [],
+        each: e.payments[0]?.amount ?? 0,
+        payments: e.payments,
+      })
+    }
+  }
+  return out
+}
+
+/** Who's up and down on the mini games: what they were paid less what they paid, biggest winner first */
+export function miniGameTotals(payouts: MiniGamePayout[]): { playerId: string; paid: number; received: number; net: number }[] {
+  const totals = new Map<string, { paid: number; received: number }>()
+  const of = (id: string) => totals.get(id) ?? (totals.set(id, { paid: 0, received: 0 }), totals.get(id)!)
+  for (const p of payouts) {
+    for (const x of p.payments) {
+      of(x.from).paid += x.amount
+      of(x.to).received += x.amount
+    }
+  }
+  return [...totals]
+    .map(([playerId, t]) => ({ playerId, ...t, net: t.received - t.paid }))
+    .sort((a, b) => b.net - a.net || a.playerId.localeCompare(b.playerId))
+}
+
+/** "Alice, Bo and Cy" */
+export function namesText(ids: string[], name: (id: string) => string): string {
+  const names = ids.map(name)
+  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+}
+
+/** One payout as a line: "Alice and Cy paid Bo 50p each", "Cy paid Alice, Bo and Dee 50p each" */
+export function payoutText(p: MiniGamePayout, name: (id: string) => string, chips: (n: number) => string): string {
+  const each = p.payments.length > 1 ? ' each' : ''
+  return p.game === 'seven_two'
+    ? `${namesText(p.payments.map((x) => x.from), name)} paid ${name(p.player)} ${chips(p.each)}${each}`
+    : `${name(p.player)} paid ${namesText(p.payments.map((x) => x.to), name)} ${chips(p.each)}${each}`
+}
