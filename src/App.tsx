@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router'
+import { VersionNote } from './components/VersionNote'
 import { BottomNav } from './components/BottomNav'
 import { useMe } from './lib/api'
 import { friendlyError } from './lib/supabase'
@@ -50,6 +51,7 @@ export default function App() {
           {isAdmin && <Route path="/leaderboard/regulars" element={<Regulars />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        <VersionNote className="mt-10" />
       </main>
       <BottomNav />
     </>

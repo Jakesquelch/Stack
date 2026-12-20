@@ -42,6 +42,7 @@ import { useStory } from '../../lib/useStory'
 import { ActionBar, type BetAction, CheckFoldBox, ShowBar } from './ActionBar'
 import { ChatButton, ChatPanel, ChatPreview } from './Chat'
 import { BuyInDialog, GOLD_BUTTON, LoungeDialog, PLAIN_BUTTON } from './BuyInDialog'
+import { VersionNote } from '../VersionNote'
 import { GamePanel, PANEL_WIDTH, type PanelTab } from './GamePanel'
 import { BetChip, NamePlate, PaidOut, PayoutChips, type PlateInfo } from './NamePlate'
 import { CardSpace, FlipCard } from './PlayingCard'
@@ -519,6 +520,9 @@ export function TableView({
           <button role="menuitem" className="min-h-11 cursor-pointer rounded-lg px-3 text-left text-[#fca5a5] hover:bg-[#26272a]" onClick={() => setDialog('end')}>
             End session
           </button>
+          <div className="mt-1 border-t border-[#2b2d31] px-1 pt-2 pb-1">
+            <VersionNote table />
+          </div>
         </div>
       )}
 
