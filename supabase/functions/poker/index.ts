@@ -105,10 +105,36 @@ async function create(admin: SupabaseClient, playerId: string, body: { mode?: st
   // real mode: buy-ins, final stacks and settle-up go to a games row of its own
   const gameId = mode === 'real' ? crypto.randomUUID() : null
   const table = newTable(crypto.randomUUID(), playerId, { mode, ...STANDARD_SETTINGS }, gameId)
-  const { error } = await admin.rpc('poker_create', { p_table: tableRow(table), p_default_buy_in: DEFAULT_BUY_IN })
+  const insert = () => admin.rpc('poker_create', { p_table: tableRow(table), p_default_buy_in: DEFAULT_BUY_IN })
+  let { error } = await insert()
+  // a table nobody ever sat down at isn't live: close it and open this one instead
+  if (error?.code === '23505' && (await closeIfEmpty(admin, playerId))) ({ error } = await insert())
   if (error?.code === '23505') throw new HttpError(409, 'table_open', "There's already a table open")
   if (error) throw error
   return { ok: true, tableId: table.id, serverNow: new Date().toISOString() }
+}
+
+/**
+ * Ends the open table if nobody has ever sat down at it (a real-money one is cancelled, saving nothing).
+ * No retry: if anything changed meanwhile, someone may have just sat down, so it's left alone.
+ */
+async function closeIfEmpty(admin: SupabaseClient, playerId: string): Promise<boolean> {
+  const { data, error } = await admin.rpc('poker_load', { p_table_id: null })
+  if (error) throw error
+  if (!data) return true // closed meanwhile
+  const loaded = fromLoaded(data as Loaded)
+  if (loaded.table.status !== 'open' || loaded.table.seats.length > 0) return false
+  const after = apply(loaded.table, playerId, { type: 'end_session' }, {
+    now: loaded.now,
+    lastSeen: loaded.lastSeen,
+    newId: () => crypto.randomUUID(),
+  })
+  const save = toSave(loaded.table, after, loaded.version, playerId)
+  if (!save) return false
+  const { error: saveError } = await admin.rpc('poker_save', save)
+  if (saveError?.message?.includes('state_changed')) return false
+  if (saveError) throw saveError
+  return true
 }
 
 async function run(admin: SupabaseClient, tableId: string, playerId: string, command: Command) {

@@ -2,7 +2,7 @@ import { Link } from 'react-router'
 import { LiveGame } from '../components/LiveGame'
 import { StartGame } from '../components/StartGame'
 import { useLiveGame, usePlayerNames } from '../lib/api'
-import { useOpenTable } from '../lib/online'
+import { useLiveTable } from '../lib/online'
 
 export function Game({ myPlayerId }: { myPlayerId: string }) {
   const live = useLiveGame()
@@ -23,10 +23,10 @@ export function Game({ myPlayerId }: { myPlayerId: string }) {
 
 /** The one way into online poker: a small button under the game */
 function PlayOnline() {
-  const open = useOpenTable()
+  const { table } = useLiveTable()
   return (
     <Link to="/online" className="btn-secondary mt-8 w-full gap-2 text-sm">
-      {open.data ? (
+      {table ? (
         <>
           <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
           Online table open

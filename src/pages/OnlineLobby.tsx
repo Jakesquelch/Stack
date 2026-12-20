@@ -1,10 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { STANDARD_SETTINGS } from '../../supabase/functions/_shared/poker/table.ts'
 import { usePlayerNames } from '../lib/api'
-import { chipFormatter, pokerCommand, stakes, useOpenTable } from '../lib/online'
-import { must, supabase } from '../lib/supabase'
+import { chipFormatter, pokerCommand, stakes, useLiveTable } from '../lib/online'
 
 const MODES = [
   { id: 'real', label: 'Real money' },
@@ -15,16 +14,9 @@ const MODES = [
 export function OnlineLobby() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const open = useOpenTable()
-  const table = open.data
-
-  const seats = useQuery({
-    queryKey: ['online', table?.id, 'lobby-seats'],
-    enabled: !!table,
-    queryFn: async () =>
-      must(await supabase.from('online_seats').select('player_id, status').eq('table_id', table!.id).neq('status', 'left')),
-  })
-  const nameOf = usePlayerNames([table?.host_player ?? null, ...(seats.data ?? []).map((s) => s.player_id)])
+  const open = useLiveTable()
+  const { table, playing } = open
+  const nameOf = usePlayerNames([table?.host_player ?? null, ...playing.map((s) => s.player_id)])
 
   const [mode, setMode] = useState<'real' | 'casual'>('real')
   const create = useMutation({
@@ -59,9 +51,9 @@ export function OnlineLobby() {
             </p>
           </div>
           <p className="text-slate-300">
-            {seats.data?.length
-              ? `Playing: ${seats.data.map((s) => nameOf(s.player_id)).join(', ')}`
-              : 'Nobody has sat down yet.'}
+            {playing.length
+              ? `Playing: ${playing.map((s) => nameOf(s.player_id)).join(', ')}`
+              : 'Nobody is sitting down right now.'}
           </p>
           <Link to="/online/table" className="btn-primary">
             Go to the table

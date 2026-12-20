@@ -64,6 +64,29 @@ export function useOpenTable() {
   })
 }
 
+/**
+ * The open table once someone has sat down at it: until then it isn't live (for the Game tab and the lobby).
+ * Opening a new table closes one nobody sat down at
+ */
+export function useLiveTable() {
+  const open = useOpenTable()
+  const tableId = open.data?.id
+  const seats = useQuery({
+    queryKey: ['online', tableId, 'lobby-seats'],
+    enabled: !!tableId,
+    queryFn: async () =>
+      must(await supabase.from('online_seats').select('player_id, status').eq('table_id', tableId!)),
+    refetchInterval: POLL_MS,
+  })
+  return {
+    isPending: open.isPending || (!!tableId && seats.isPending),
+    isError: open.isError || seats.isError,
+    table: open.data && seats.data?.length ? open.data : null,
+    /** Who's sitting down now */
+    playing: (seats.data ?? []).filter((s) => s.status !== 'left'),
+  }
+}
+
 /** Everything about one table, kept live with Realtime */
 export function useTable(tableId: string) {
   const queryClient = useQueryClient()
