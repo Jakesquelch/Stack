@@ -1,5 +1,5 @@
 import { motion } from 'motion/react'
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { cardFace } from '../../lib/tableView'
 
 const CARD_SIZES = {
@@ -85,6 +85,18 @@ export function FlipCard({
   const showFront = faceUp && !!card
   const [arrived, setArrived] = useState(false)
   const wait = arrived ? 0 : delay
+  // The flip is a CSS transition, not a Motion animation: Motion's flip never finished for a card
+  // dealt while the tab was hidden (tabbed out mid-game), leaving your own cards face down.
+  // It starts face down, then turns over once the browser has drawn it that way.
+  const flipper = useRef<HTMLDivElement>(null)
+  const [mounted, setMounted] = useState(false)
+  useLayoutEffect(() => {
+    // reading the style makes the browser settle "face down" first, so the change animates
+    if (flipper.current) void getComputedStyle(flipper.current).transform
+    // deliberate: the card has to be drawn face down once before it can turn over
+    // oxlint-disable-next-line react/set-state-in-effect
+    setMounted(true)
+  }, [])
   return (
     <motion.div
       className="relative shrink-0"
@@ -95,12 +107,14 @@ export function FlipCard({
       transition={{ delay: wait, duration: 0.35, ease: [0.2, 0.8, 0.2, 1] }}
       onAnimationComplete={() => setArrived(true)}
     >
-      <motion.div
+      <div
+        ref={flipper}
         className="relative h-full w-full"
-        style={{ transformStyle: 'preserve-3d' }}
-        initial={{ rotateY: 180 }}
-        animate={{ rotateY: showFront ? 0 : 180 }}
-        transition={{ delay: showFront ? wait + 0.2 : 0, duration: 0.4, ease: 'easeOut' }}
+        style={{
+          transformStyle: 'preserve-3d',
+          transform: `rotateY(${showFront && mounted ? 0 : 180}deg)`,
+          transition: `transform 0.4s ease-out ${showFront ? wait + 0.2 : 0}s`,
+        }}
       >
         <div
           className="absolute inset-0 rounded-lg shadow-[0_4px_10px_rgba(0,0,0,0.35)]"
@@ -115,7 +129,7 @@ export function FlipCard({
         <div className="absolute inset-0 shadow-[0_2px_6px_rgba(0,0,0,0.4)]" style={{ backfaceVisibility: 'hidden', transform: 'rotateY(180deg)' }}>
           <CardBackFace />
         </div>
-      </motion.div>
+      </div>
     </motion.div>
   )
 }
