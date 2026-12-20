@@ -613,13 +613,19 @@ function pay(t: Table, from: string, to: string): Payment {
   return { from, to, amount: SIDE_GAME_STAKE, short }
 }
 
-/** Long enough for the app to play out the end of the hand before the next one is dealt */
-export function nextHandDelay(e: HandState, side: SideEvent[] = []): number {
+/** What the pause after a hand depends on: a server hand or the app's PublicHand */
+type EndedHand = Pick<HandState, 'result' | 'log' | 'board'>
+
+/**
+ * Long enough for the app to play out the end of the hand before the next one is dealt. The app uses
+ * it too, to hold a session's last hand for as long before showing the results.
+ */
+export function nextHandDelay(e: EndedHand, side: SideEvent[] = []): number {
   const extra = side.some((x) => x.type !== 'dice') ? SIDE_GAME_EXTRA_MS : 0
   return extra + playDelay(e)
 }
 
-function playDelay(e: HandState): number {
+function playDelay(e: EndedHand): number {
   if (e.result?.uncontested) return NEXT_HAND_DELAY_MS
   const streetsWithAction = new Set(e.log.map((l) => l.street))
   const runout = (['flop', 'turn', 'river'] as const).filter(

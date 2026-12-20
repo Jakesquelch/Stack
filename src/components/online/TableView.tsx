@@ -2,7 +2,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { LogEntry } from '../../../supabase/functions/_shared/poker/engine.ts'
-import { DEFAULT_BUY_IN } from '../../../supabase/functions/_shared/poker/table.ts'
+import { DEFAULT_BUY_IN, nextHandDelay } from '../../../supabase/functions/_shared/poker/table.ts'
 import { showError } from '../../lib/errors'
 import { parsePounds } from '../../lib/money'
 import {
@@ -147,7 +147,7 @@ function playBeat(beat: NonNullable<ReturnType<typeof useStory>['beat']>, iWon: 
 
 export function TableView({
   table: t,
-  seats: allSeats,
+  seats: liveSeats,
   hand: serverHand,
   myPlayerId,
   myCards,
@@ -202,6 +202,28 @@ export function TableView({
   }
   // the server has caught up with the pending action (or moved on without it)
   if (pending && serverHand && (serverHand.handNo !== pending.handNo || serverHand.log.length > pending.seq)) setPending(null)
+
+  // ---- session ended mid-hand: the server finishes the table (and cashes everyone out) the moment
+  // that hand ends, so hold the table, with its seats as they were, for as long as the pause before a
+  // next hand would have been (counted from when the hand ended, like the server's)
+  const [endedMidHand, setEndedMidHand] = useState(false)
+  if (t.closing && !endedMidHand) setEndedMidHand(true)
+  const cashedOut = endedMidHand && liveSeats.every((s) => s.status === 'left')
+  const [heldSeats, setHeldSeats] = useState(liveSeats)
+  if (!cashedOut && heldSeats !== liveSeats) setHeldSeats(liveSeats)
+  const ended = t.status === 'finished'
+  const lastHand = endedMidHand && serverHand?.finished ? serverHand : null
+  const [resultsDue, setResultsDue] = useState(false)
+  useEffect(() => {
+    if (!lastHand) return
+    const id = setTimeout(() => setResultsDue(true), nextHandDelay(lastHand, lastHand.side))
+    return () => clearTimeout(id)
+    // timed from the hand ending, not restarted by later updates to it (someone showing their cards)
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastHand?.handNo])
+  // and never before the hand has finished playing out
+  const showResults = ended && (!endedMidHand || !serverHand || (resultsDue && settled))
+  const allSeats = cashedOut ? heldSeats : liveSeats
 
   const seated = allSeats.filter((s) => s.status !== 'left')
   const me = seated.find((s) => s.player_id === myPlayerId) ?? null
@@ -282,7 +304,7 @@ export function TableView({
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [myTurn, checkFold, busy])
 
-  if (t.status === 'finished') return <Results table={t} seats={allSeats} name={nameOf} chips={chips} myPlayerId={myPlayerId} />
+  if (showResults) return <Results table={t} seats={liveSeats} name={nameOf} chips={chips} myPlayerId={myPlayerId} />
 
   // ---- seats round the table, starting from me (or leaving the bottom free for watchers)
   const start = me ? seated.indexOf(me) : 0
@@ -365,6 +387,7 @@ export function TableView({
     return clock.phase === 'bank' ? `Using time bank: ${mmss(clock.secondsLeft)} left` : `${clock.secondsLeft}s left${bank} · keys F / C / R`
   })()
   const waitingText = (() => {
+    if (ended) return settled ? 'Session over: the results are next' : 'The session ends after this hand'
     if (t.closing) return 'The session ends after this hand'
     if (handLive) return settled && h.legal && h.legal.playerId !== myPlayerId ? `Waiting for ${nameOf(h.legal.playerId)}…` : ''
     if (scene && !settled) return ''
@@ -672,8 +695,8 @@ export function TableView({
         )}
       </AnimatePresence>
 
-      {/* ===== seated ===== */}
-      {me && (
+      {/* ===== seated (nothing to do once the session is over and its last hand is playing out) ===== */}
+      {me && !ended && (
         <>
           <div
             className="absolute z-[5] flex flex-col items-end gap-2 transition-[right,bottom] duration-300"
@@ -811,7 +834,7 @@ export function TableView({
           )}
           <button
             className={`${GOLD_BUTTON} min-h-16 min-w-[260px] text-[19px]`}
-            disabled={seated.length >= MAX_SEATS || t.closing}
+            disabled={seated.length >= MAX_SEATS || t.closing || ended}
             onClick={() => {
               unlockSound()
               setDialog('sit')
