@@ -11,8 +11,8 @@ const run = (t: Table, player: string, c: Command, now = NOW) => apply(t, player
 function twoSeated() {
   let t = newTable('t1', 'a', { mode: 'casual', ...STANDARD_SETTINGS })
   t = run(t, 'a', { type: 'sit', buyIn: 2000 })
-  t = run(t, 'b', { type: 'sit', buyIn: 2000 }) // deals hand 1
-  return t
+  t = run(t, 'b', { type: 'sit', buyIn: 2000 })
+  return run(t, 'b', { type: 'start' }) // deals hand 1
 }
 
 /** What poker_load would return for this table */
@@ -42,6 +42,7 @@ describe('loading', () => {
     t = run(t, 'a', { type: 'side_games', nit: true, sevenTwo: true })
     t = run(t, 'a', { type: 'auto_show', on: true })
     t = run(t, 'b', { type: 'sit', buyIn: 2000 })
+    t = run(t, 'b', { type: 'start' })
     expect(t.nitRound).toEqual({ players: ['a', 'b'], dice: [] })
     expect(fromLoaded(JSON.parse(JSON.stringify(load(t)))).table).toEqual(t)
   })
@@ -95,7 +96,8 @@ describe('saving', () => {
   it('a new hand saves every log entry; an action saves just the new ones', () => {
     let t = newTable('t1', 'a', { mode: 'casual', ...STANDARD_SETTINGS })
     t = run(t, 'a', { type: 'sit', buyIn: 2000 })
-    const dealt = run(t, 'b', { type: 'sit', buyIn: 2000 })
+    t = run(t, 'b', { type: 'sit', buyIn: 2000 })
+    const dealt = run(t, 'b', { type: 'start' })
     const first = toSave(t, dealt, 0, 'b')!
     expect(first.p_hands).toHaveLength(1)
     expect(first.p_actions.map((a) => [a.seq, a.player_id, a.action])).toEqual([
@@ -174,7 +176,8 @@ describe('real money', () => {
   it('playing a hand adds no buy-ins', () => {
     let t = real()
     t = run(t, 'a', { type: 'sit', buyIn: 2000 })
-    const dealt = run(t, 'b', { type: 'sit', buyIn: 3000 })
+    t = run(t, 'b', { type: 'sit', buyIn: 3000 })
+    const dealt = run(t, 'b', { type: 'start' })
     const h = dealt.hand!
     const called = run(dealt, 'a', { type: 'act', action: { type: 'call' }, handNo: h.handNo, seq: h.engine.log.length })
     const m = toSave(dealt, called, 2, 'a')!.p_money!
@@ -186,6 +189,7 @@ describe('real money', () => {
     let t = real()
     t = run(t, 'a', { type: 'sit', buyIn: 2000 })
     t = run(t, 'b', { type: 'sit', buyIn: 2000 })
+    t = run(t, 'b', { type: 'start' })
     // a folds the small blind: b wins 10
     const h = t.hand!
     t = run(t, 'a', { type: 'act', action: { type: 'fold' }, handNo: h.handNo, seq: h.engine.log.length })
@@ -224,6 +228,7 @@ describe('real money', () => {
     t = run(t, 'a', { type: 'sit', buyIn: 2000 })
     t = run(t, 'b', { type: 'sit', buyIn: 2000 })
     t = run(t, 'c', { type: 'sit', buyIn: 1500 })
+    t = run(t, 'c', { type: 'start' })
     const h = t.hand!
     // everyone but one folds
     while (t.hand && !t.hand.finished) {

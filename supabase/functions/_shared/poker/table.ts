@@ -8,7 +8,9 @@
  *
  * Rules (see docs/online-plan.md §2 and §6):
  * - Seat order is the order around the table. A newcomer sits directly to the right of the button.
- * - A hand is dealt to every active seat with chips, once 2+ of them are there.
+ * - The first hand waits for someone seated to press Start (so players can wait for the rest to sit down),
+ *   once 2+ active seats have chips. From then on a hand is dealt whenever 2+ of them are there.
+ * - A hand is dealt to every active seat with chips.
  * - Turn clock, then the player's time bank (if connected) or a one-off grace period (if disconnected),
  *   then an automatic check/fold. Two timeouts in a row, or any timeout while disconnected, sits you out.
  * - Anyone not dealt into a hand owes a big blind, posted live when they're next dealt in.
@@ -204,6 +206,8 @@ export type Command =
   | { type: 'back' }
   | { type: 'leave' }
   | { type: 'end_session' }
+  /** Deal the first hand. After that, hands are dealt one after another without it */
+  | { type: 'start' }
   /** After the hand: turn over some of your cards (0 = first, 1 = second) */
   | { type: 'show'; cards: number[] }
   /** Turn mini games on or off (leave one out to keep it as it is) */
@@ -222,6 +226,7 @@ export type TableErrorCode =
   | 'no_hand'
   | 'state_changed'
   | 'no_chips'
+  | 'not_enough_players'
   | 'bad_command'
 
 export class TableError extends Error {
@@ -297,6 +302,12 @@ function run(t: Table, playerId: string, c: Command, ctx: Context) {
 
   const seat = mySeat(t, playerId)
   switch (c.type) {
+    case 'start':
+      // pressed twice at once, or the game's already going
+      if (t.handCount > 0) return
+      if (!deal(t, ctx)) throw new TableError('not_enough_players', 'Needs 2 players with chips to start')
+      return
+
     case 'top_up': {
       if (!Number.isSafeInteger(c.amount) || c.amount <= 0) throw new TableError('bad_amount', 'Top up must be a whole amount above 0')
       const room = t.settings.maxBuyIn - seat.stack - seat.pendingTopUp - chipsInPot(t, playerId)
@@ -485,6 +496,8 @@ function progress(t: Table, ctx: Context) {
       close(t)
       return
     }
+    // the first hand waits for Start
+    if (t.handCount === 0) return
     if (t.nextHandAt !== null && ctx.now < t.nextHandAt) return
     t.nextHandAt = null
     if (!deal(t, ctx)) return

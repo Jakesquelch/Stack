@@ -46,8 +46,12 @@ function setup(seed = 1) {
       table = apply(table, player, command, ctx())
       return table
     },
+    /** Sits players down, pressing Start the moment two can play (as if nobody waited for the rest) */
     sit(...players: string[]) {
-      for (const p of players) t.do(p, { type: 'sit', buyIn: 2000 })
+      for (const p of players) {
+        t.do(p, { type: 'sit', buyIn: 2000 })
+        if (table.handCount === 0 && table.seats.filter((s) => s.status === 'active' && s.stack > 0).length >= 2) t.do(p, { type: 'start' })
+      }
       return table
     },
     /** Acts for whoever's turn it is (or the given player) */
@@ -113,14 +117,47 @@ describe('sitting down', () => {
     rejects(() => t.do('a', { type: 'sit', buyIn: 1500 }), 'already_seated')
   })
 
-  it('one player waits; the second starts the first hand straight away', () => {
+  it('nothing is dealt until someone presses Start, however many sit down', () => {
     const t = setup()
-    t.sit('a')
+    for (const p of 'abc') t.do(p, { type: 'sit', buyIn: 2000 })
+    t.tick(60_000)
     expect(t.table.hand).toBeNull()
-    t.sit('b')
+    expect(nextDeadline(t.table)).toBeNull()
+    t.do('c', { type: 'start' })
     expect(t.table.hand!.handNo).toBe(1)
-    expect(t.dealt()).toEqual(['a', 'b'])
+    expect(t.dealt()).toEqual(['a', 'b', 'c'])
     expect(t.table.buttonPlayer).toBe('a')
+  })
+
+  it('Start needs 2 players with chips and a seat of your own', () => {
+    const t = setup()
+    t.do('a', { type: 'sit', buyIn: 2000 })
+    rejects(() => t.do('a', { type: 'start' }), 'not_enough_players')
+    t.do('b', { type: 'sit', buyIn: 2000 })
+    t.do('b', { type: 'sit_out', on: true })
+    rejects(() => t.do('a', { type: 'start' }), 'not_enough_players')
+    t.do('b', { type: 'back' })
+    rejects(() => t.do('z', { type: 'start' }), 'not_seated')
+    t.do('a', { type: 'start' })
+    expect(t.table.hand!.handNo).toBe(1)
+  })
+
+  it('once started, hands carry on by themselves; pressing Start again does nothing', () => {
+    const t = setup()
+    t.sit('a', 'b')
+    t.do('b', { type: 'start' })
+    expect(t.table.hand!.handNo).toBe(1)
+    t.foldAround()
+    t.tick(NEXT_HAND_DELAY_MS)
+    expect(t.table.hand!.handNo).toBe(2)
+  })
+
+  it('ending the session before Start deals nothing', () => {
+    const t = setup()
+    for (const p of 'ab') t.do(p, { type: 'sit', buyIn: 2000 })
+    t.do('a', { type: 'end_session' })
+    expect(t.table.status).toBe('finished')
+    expect(t.table.handCount).toBe(0)
   })
 
   it('seats at most 9', () => {
@@ -634,11 +671,9 @@ describe('mini games', () => {
   /** Seats everyone and deals them all into the first hand, with the mini games given switched on */
   function table(players: string[], games: { nit?: boolean; sevenTwo?: boolean }) {
     const t = setup()
-    // hold the first deal back until everyone has sat down
-    t.table.nextHandAt = t.clock.now + 1000
-    t.sit(...players)
+    for (const p of players) t.do(p, { type: 'sit', buyIn: 2000 })
     t.do(players[0], { type: 'side_games', ...games })
-    t.tick(1000)
+    t.do(players[0], { type: 'start' })
     return t
   }
   /** Everyone else folds to `id` (who checks or calls), so they win the hand */
@@ -955,9 +990,8 @@ describe('always show my cards', () => {
 describe('session stats', () => {
   it('counts hands dealt in, and hands played by choice (blinds alone are not playing)', () => {
     const t = setup()
-    t.table.nextHandAt = t.clock.now + 1000
-    t.sit('a', 'b', 'c')
-    t.tick(1000)
+    for (const p of 'abc') t.do(p, { type: 'sit', buyIn: 2000 })
+    t.do('a', { type: 'start' })
     // everyone folds to the big blind
     t.foldAround()
     t.tick(NEXT_HAND_DELAY_MS)
@@ -1006,6 +1040,7 @@ describe('random sessions', () => {
               { type: 'show', cards: pick([[0], [1], [0, 1]]) },
               { type: 'side_games', nit: rand(3) !== 0, sevenTwo: rand(3) !== 0 },
               { type: 'auto_show', on: rand(2) === 0 },
+              { type: 'start' },
             ]
             t.do(who, pick(commands))
           }

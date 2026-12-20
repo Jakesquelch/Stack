@@ -377,6 +377,9 @@ export function TableView({
 
   const nextHandIn = t.next_hand_at ? Math.max(0, Math.ceil((Date.parse(t.next_hand_at) - now) / 1000)) : null
   const readyCount = seated.filter((s) => s.status === 'active' && s.stack > 0).length
+  // the first hand waits for someone seated to press Start, so players can wait for the rest to sit down
+  const notStarted = t.status === 'open' && !t.closing && t.hand_count === 0
+  const canStart = notStarted && readyCount >= 2
   const nit = nitView(t, h, !!scene?.paidOut, readyCount)
   const announcements = scene?.sidePaid && h ? sideAnnouncements(h.side, nameOf, chips) : []
   const payments = scene?.sidePaid && h ? sidePayments(h.side) : []
@@ -391,6 +394,7 @@ export function TableView({
     if (t.closing) return 'The session ends after this hand'
     if (handLive) return settled && h.legal && h.legal.playerId !== myPlayerId ? `Waiting for ${nameOf(h.legal.playerId)}…` : ''
     if (scene && !settled) return ''
+    if (notStarted && readyCount >= 2) return me ? "Start the game once everyone's sat down" : 'Waiting for the game to start'
     if (nextHandIn !== null && readyCount >= 2) return nextHandIn > 0 ? `Next hand in ${nextHandIn}s` : 'Dealing…'
     if (readyCount < 2) {
       if (seated.length < 2) return 'Waiting for another player to sit down'
@@ -740,6 +744,19 @@ export function TableView({
                       command({ type: 'show', cards })
                     }}
                   />
+                </motion.div>
+              ) : canStart ? (
+                <motion.div key="start" initial={{ y: 40, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 24, opacity: 0, transition: { duration: 0.15 } }}>
+                  <button
+                    className={`${GOLD_BUTTON} min-h-16 min-w-[260px] text-[19px]`}
+                    disabled={busy}
+                    onClick={() => {
+                      play('press')
+                      command({ type: 'start' })
+                    }}
+                  >
+                    Start game
+                  </button>
                 </motion.div>
               ) : me.status === 'sitting_out' || (me.stack === 0 && me.pending_top_up === 0 && !(handLive && inHandPlayer)) ? (
                 <motion.div key="away" className="flex w-[470px] flex-col items-end gap-2" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>

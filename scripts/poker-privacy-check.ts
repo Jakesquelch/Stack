@@ -71,6 +71,7 @@ await new Promise((r) => setTimeout(r, 3000)) // change feeds start a moment aft
 
 await poker(a.db, { type: 'sit', tableId, buyIn: 2000 })
 await poker(b.db, { type: 'sit', tableId, buyIn: 2000 })
+await poker(b.db, { type: 'start', tableId })
 
 const hand = await a.db.from('online_hands').select('id, hand_no, state').eq('table_id', tableId).single()
 if (hand.error) throw hand.error

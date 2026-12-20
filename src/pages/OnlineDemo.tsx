@@ -39,8 +39,7 @@ type Mode = 'casual' | 'real'
 function freshTable(me: string, bots: number, mode: Mode): Table {
   // real money shows amounts as £ (the demo saves nothing, so its game id is made up)
   let t = newTable('demo', me, { mode, ...STANDARD_SETTINGS }, mode === 'real' ? 'demo-game' : undefined)
-  // hold the first deal back a moment, so everyone is seated and you see it dealt
-  t.nextHandAt = Date.now() + 800
+  // nothing is dealt until you press Start, like a real table
   t = apply(t, me, { type: 'sit', buyIn: 2000 }, ctx())
   for (const bot of BOTS.slice(0, bots)) t = apply(t, bot.id, { type: 'sit', buyIn: 2000 }, ctx())
   return t
