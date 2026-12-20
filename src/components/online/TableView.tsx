@@ -68,6 +68,8 @@ export type TableInfo = Pick<
   | 'game_id'
   | 'nit_game'
   | 'seven_two_game'
+  | 'nit_stake'
+  | 'seven_two_stake'
   | 'nit_round'
   | 'created_at'
 >

@@ -22,9 +22,15 @@ export function chipFormatter(mode: string | undefined) {
   return mode === 'real' ? formatPence : (n: number) => n.toLocaleString('en-GB')
 }
 
+/** Like chipFormatter, but real-money amounts under £1 read as pence: "25p" rather than "£0.25" */
+export function smallChipFormatter(mode: string | undefined) {
+  const chips = chipFormatter(mode)
+  return (n: number) => (mode === 'real' && n < 100 ? `${n}p` : chips(n))
+}
+
 /** "10p / 20p" or "10 / 20" */
 export function stakes(table: Pick<OnlineTable, 'mode' | 'small_blind' | 'big_blind'>) {
-  const f = (n: number) => (table.mode === 'real' && n < 100 ? `${n}p` : chipFormatter(table.mode)(n))
+  const f = smallChipFormatter(table.mode)
   return `${f(table.small_blind)} / ${f(table.big_blind)}`
 }
 

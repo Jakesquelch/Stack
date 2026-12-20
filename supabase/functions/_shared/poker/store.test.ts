@@ -43,7 +43,7 @@ describe('loading', () => {
     t = run(t, 'a', { type: 'auto_show', on: true })
     t = run(t, 'b', { type: 'sit', buyIn: 2000 })
     t = run(t, 'b', { type: 'start' })
-    expect(t.nitRound).toEqual({ players: ['a', 'b'], dice: [] })
+    expect(t.nitRound).toEqual({ players: ['a', 'b'], dice: [], stake: 50 })
     expect(fromLoaded(JSON.parse(JSON.stringify(load(t)))).table).toEqual(t)
   })
 
@@ -55,7 +55,24 @@ describe('loading', () => {
     old.table.seven_two_game = true
     expect(fromLoaded(old).table.hand!.side).toEqual([])
     // they play by the mini games on now
-    expect(fromLoaded(old).table.hand!.games).toEqual({ nit: false, sevenTwo: true })
+    expect(fromLoaded(old).table.hand!.games).toEqual({ nit: false, sevenTwo: true, nitStake: 50, sevenTwoStake: 50 })
+  })
+
+  it('reads tables and hands saved before stakes could change', () => {
+    const t = twoSeated()
+    const old = JSON.parse(JSON.stringify(load(t)))
+    delete old.table.nit_stake
+    delete old.table.seven_two_stake
+    old.hand.games = { nit: true, sevenTwo: false }
+    const l = fromLoaded(old).table
+    expect(l.sideGames).toMatchObject({ nitStake: 50, sevenTwoStake: 50 })
+    expect(l.hand!.games).toEqual({ nit: true, sevenTwo: false, nitStake: 50, sevenTwoStake: 50 })
+  })
+
+  it('round-trips the stakes', () => {
+    let t = twoSeated()
+    t = run(t, 'a', { type: 'side_games', nitStake: 20, sevenTwoStake: 100 })
+    expect(fromLoaded(JSON.parse(JSON.stringify(load(t)))).table.sideGames).toMatchObject({ nitStake: 20, sevenTwoStake: 100 })
   })
 })
 
@@ -66,6 +83,12 @@ describe('saving mini games', () => {
     expect(save.p_table).toMatchObject({ nit_game: false, seven_two_game: true, nit_round: null })
   })
 
+  it('changing a stake saves the table', () => {
+    const t = twoSeated()
+    const save = toSave(t, run(t, 'a', { type: 'side_games', nitStake: 20 }), 3, 'a')!
+    expect(save.p_table).toMatchObject({ nit_stake: 20, seven_two_stake: 50 })
+  })
+
   it('a nit round changing saves the table', () => {
     let t = twoSeated()
     t = run(t, 'a', { type: 'side_games', nit: true })
@@ -73,7 +96,7 @@ describe('saving mini games', () => {
     const before = run(t, 'a', { type: 'act', action: { type: 'fold' }, handNo: 1, seq: t.hand!.engine.log.length })
     const after = run(before, 'a', { type: 'tick' }, NOW + 60_000)
     const save = toSave(before, after, 3, null)!
-    expect(save.p_table.nit_round).toEqual({ players: expect.any(Array), dice: [] })
+    expect(save.p_table.nit_round).toEqual({ players: expect.any(Array), dice: [], stake: 50 })
   })
 })
 

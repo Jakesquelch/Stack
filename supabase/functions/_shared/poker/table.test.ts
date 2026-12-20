@@ -12,6 +12,7 @@ import {
   publicHand,
   results,
   SIDE_GAME_EXTRA_MS,
+  MAX_SIDE_GAME_STAKE,
   SIDE_GAME_STAKE,
   STANDARD_SETTINGS,
   TableError,
@@ -669,7 +670,7 @@ describe('showing your cards after the hand', () => {
 
 describe('mini games', () => {
   /** Seats everyone and deals them all into the first hand, with the mini games given switched on */
-  function table(players: string[], games: { nit?: boolean; sevenTwo?: boolean }) {
+  function table(players: string[], games: { nit?: boolean; sevenTwo?: boolean; nitStake?: number; sevenTwoStake?: number }) {
     const t = setup()
     for (const p of players) t.do(p, { type: 'sit', buyIn: 2000 })
     t.do(players[0], { type: 'side_games', ...games })
@@ -807,7 +808,7 @@ describe('mini games', () => {
 
   it('nit game: one dice fewer than players; the last without one pays everyone else', () => {
     const t = table(['a', 'b', 'c', 'd'], { nit: true })
-    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c', 'd'], dice: [] })
+    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c', 'd'], dice: [], stake: SIDE_GAME_STAKE })
 
     winHand(t, 'b')
     expect(t.table.hand!.side).toEqual([{ type: 'dice', playerId: 'b' }])
@@ -845,7 +846,7 @@ describe('mini games', () => {
 
     // the next hand starts a new round
     t.tick(NEXT_HAND_DELAY_MS + SIDE_GAME_EXTRA_MS)
-    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c', 'd'], dice: [] })
+    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c', 'd'], dice: [], stake: SIDE_GAME_STAKE })
   })
 
   it('nit game: players who leave drop out of the round, and newcomers wait for the next one', () => {
@@ -906,7 +907,7 @@ describe('mini games', () => {
     const t = table(['a', 'b', 'c'], { nit: true })
     t.do('b', { type: 'side_games', nit: false })
     expect(t.table.nitRound).toBeNull()
-    expect(t.table.sideGames).toEqual({ nit: false, sevenTwo: false })
+    expect(t.table.sideGames).toMatchObject({ nit: false, sevenTwo: false })
     rejects(() => t.do('a', { type: 'side_games', nit: 'yes' as unknown as boolean }), 'bad_command')
     rejects(() => t.do('z', { type: 'side_games', nit: true }), 'not_seated')
   })
@@ -916,7 +917,7 @@ describe('mini games', () => {
     winHand(t, 'a')
     t.do('b', { type: 'side_games', nit: false })
     expect(t.table.sideGames.nit).toBe(true)
-    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c'], dice: ['a'], last: true })
+    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c'], dice: ['a'], stake: SIDE_GAME_STAKE, last: true })
 
     t.tick(NEXT_HAND_DELAY_MS)
     winHand(t, 'b')
@@ -937,12 +938,12 @@ describe('mini games', () => {
     winHand(t, 'a')
     t.do('b', { type: 'side_games', nit: false })
     t.do('c', { type: 'side_games', nit: true })
-    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c'], dice: ['a'] })
+    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c'], dice: ['a'], stake: SIDE_GAME_STAKE })
     t.tick(NEXT_HAND_DELAY_MS)
     winHand(t, 'b')
     expect(t.table.sideGames.nit).toBe(true)
     t.tick(NEXT_HAND_DELAY_MS + SIDE_GAME_EXTRA_MS)
-    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c'], dice: [] })
+    expect(t.table.nitRound).toEqual({ players: ['a', 'b', 'c'], dice: [], stake: SIDE_GAME_STAKE })
   })
 
   it('switching a mini game on or off mid-hand counts from the next hand', () => {
@@ -964,7 +965,52 @@ describe('mini games', () => {
     // the dice round starts with the next hand
     expect(on.table.nitRound).toBeNull()
     on.tick(NEXT_HAND_DELAY_MS)
-    expect(on.table.nitRound).toEqual({ players: expect.any(Array), dice: [] })
+    expect(on.table.nitRound).toEqual({ players: expect.any(Array), dice: [], stake: SIDE_GAME_STAKE })
+  })
+
+  it('7-2: pays the stake set, and a change mid-hand counts from the next hand', () => {
+    const t = table(['a', 'b', 'c'], { sevenTwo: true, sevenTwoStake: 20 })
+    t.do('c', { type: 'side_games', sevenTwoStake: 100 })
+    giveCards(t, 'b', ['7h', '2c'])
+    const engineStack = (id: string) => t.table.hand!.engine.players.find((p) => p.id === id)!.stack
+    winHand(t, 'b')
+    expect(t.table.hand!.side).toEqual([
+      { type: 'seven_two', winner: 'b', cards: ['7h', '2c'], payments: ['a', 'c'].map((from) => ({ from, to: 'b', amount: 20, short: 0 })) },
+    ])
+    expect(stacks(t)).toEqual({ a: engineStack('a') - 20, b: engineStack('b') + 40, c: engineStack('c') - 20 })
+    chipsOk(t)
+
+    t.tick(NEXT_HAND_DELAY_MS + SIDE_GAME_EXTRA_MS)
+    giveCards(t, 'a', ['2d', '7s'])
+    winHand(t, 'a')
+    expect(t.table.hand!.side[0]).toMatchObject({ payments: ['b', 'c'].map((from) => ({ from, to: 'a', amount: 100, short: 0 })) })
+    chipsOk(t)
+  })
+
+  it('nit game: a round pays the stake it started with; a change counts from the next round', () => {
+    const t = table(['a', 'b'], { nit: true, nitStake: 25 })
+    expect(t.table.nitRound!.stake).toBe(25)
+    // b is about to lose: cutting the stake now doesn't help
+    t.do('b', { type: 'side_games', nitStake: 10 })
+    winHand(t, 'a')
+    expect(t.table.hand!.side).toEqual([
+      { type: 'dice', playerId: 'a' },
+      { type: 'nit_lost', loser: 'b', players: ['a', 'b'], dice: ['a'], payments: [{ from: 'b', to: 'a', amount: 25, short: 0 }] },
+    ])
+    chipsOk(t)
+    t.tick(NEXT_HAND_DELAY_MS + SIDE_GAME_EXTRA_MS)
+    expect(t.table.nitRound).toEqual({ players: ['a', 'b'], dice: [], stake: 10 })
+  })
+
+  it('stakes must be whole amounts from 1 to the most allowed, and need a seat', () => {
+    const t = table(['a', 'b'], {})
+    for (const bad of [0, -10, 12.5, MAX_SIDE_GAME_STAKE + 1, '50' as unknown as number]) {
+      rejects(() => t.do('a', { type: 'side_games', nitStake: bad }), 'bad_amount')
+      rejects(() => t.do('a', { type: 'side_games', sevenTwoStake: bad }), 'bad_amount')
+    }
+    rejects(() => t.do('z', { type: 'side_games', nitStake: 20 }), 'not_seated')
+    t.do('b', { type: 'side_games', nitStake: MAX_SIDE_GAME_STAKE, sevenTwoStake: 1 })
+    expect(t.table.sideGames).toEqual({ nit: false, sevenTwo: false, nitStake: MAX_SIDE_GAME_STAKE, sevenTwoStake: 1 })
   })
 })
 

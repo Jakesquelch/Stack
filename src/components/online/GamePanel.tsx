@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from 'react'
-import { SIDE_GAME_STAKE } from '../../../supabase/functions/_shared/poker/table.ts'
-import { type HandHistory, type PublicHand, useNow } from '../../lib/online'
+import { SIDE_GAME_STAKE, SIDE_GAME_STAKES } from '../../../supabase/functions/_shared/poker/table.ts'
+import { type HandHistory, type PublicHand, smallChipFormatter, useNow } from '../../lib/online'
 import { durationText, handLog, signed, standings } from '../../lib/tableView'
 import { MiniBoard } from './PlayingCard'
 import type { SeatInfo, TableInfo } from './TableView'
@@ -92,7 +92,7 @@ export function GamePanel({
         {tab === 'hand' && <HandTab hand={hand} board={board} name={name} chips={chips} />}
         {tab === 'history' && <HistoryTab history={history} current={hand} name={name} chips={chips} />}
         {tab === 'session' && <SessionTab table={table} seats={seats} hand={hand} myPlayerId={myPlayerId} name={name} chips={chips} serverNow={serverNow} />}
-        {tab === 'settings' && <SettingsTab table={table} seats={seats} myPlayerId={myPlayerId} chips={chips} busy={busy} command={command} />}
+        {tab === 'settings' && <SettingsTab table={table} seats={seats} myPlayerId={myPlayerId} busy={busy} command={command} />}
       </div>
     </aside>
   )
@@ -322,14 +322,50 @@ function Switch({ label, on, disabled, onChange }: { label: string; on: boolean;
   )
 }
 
-function SettingRow({ title, detail, children }: { title: string; detail: string; children: ReactNode }) {
+function SettingRow({ title, detail, children, below }: { title: string; detail: string; children: ReactNode; below?: ReactNode }) {
   return (
-    <div className="flex items-start gap-3 rounded-[10px] border border-[#2b2d31] bg-[#1b1c1e] p-3.5">
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="text-[15px] font-semibold">{title}</span>
-        <span className="text-[13px] leading-snug text-[#c4c7cc]">{detail}</span>
+    <div className="flex flex-col gap-3 rounded-[10px] border border-[#2b2d31] bg-[#1b1c1e] p-3.5">
+      <div className="flex items-start gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="text-[15px] font-semibold">{title}</span>
+          <span className="text-[13px] leading-snug text-[#c4c7cc]">{detail}</span>
+        </div>
+        {children}
       </div>
-      {children}
+      {below}
+    </div>
+  )
+}
+
+/** What a mini game pays each player: one of the preset amounts */
+function StakePicker({
+  label,
+  value,
+  chips,
+  disabled,
+  onChange,
+}: {
+  label: string
+  value: number
+  chips: (n: number) => string
+  disabled: boolean
+  onChange: (stake: number) => void
+}) {
+  return (
+    <div role="radiogroup" aria-label={label} className="flex gap-1.5">
+      {SIDE_GAME_STAKES.map((n) => (
+        <button
+          key={n}
+          role="radio"
+          aria-checked={n === value}
+          disabled={disabled}
+          onClick={() => n !== value && onChange(n)}
+          className="h-[34px] flex-1 cursor-pointer rounded-[8px] text-[14px] font-semibold transition-colors disabled:cursor-default disabled:opacity-50"
+          style={n === value ? { background: '#e9c46a', color: '#151617' } : { background: '#2b2d31', color: '#d1d5db' }}
+        >
+          {chips(n)}
+        </button>
+      ))}
     </div>
   )
 }
@@ -338,39 +374,59 @@ function SettingsTab({
   table,
   seats,
   myPlayerId,
-  chips,
   busy,
   command,
 }: {
   table: TableInfo
   seats: SeatInfo[]
   myPlayerId: string
-  chips: (n: number) => string
   busy: boolean
   command: (body: Record<string, unknown>) => void
 }) {
   const me = seats.find((s) => s.player_id === myPlayerId && s.status !== 'left')
-  const stake = chips(SIDE_GAME_STAKE)
-  const round = table.nit_round as { players: string[]; dice: string[]; last?: boolean } | null
+  // mini game amounts as "25p" rather than "£0.25"
+  const amount = smallChipFormatter(table.mode)
+  const nitStake = table.nit_stake ?? SIDE_GAME_STAKE
+  const sevenTwoStake = table.seven_two_stake ?? SIDE_GAME_STAKE
+  const round = table.nit_round as { players: string[]; dice: string[]; stake?: number; last?: boolean } | null
+  // a round pays what it started with: a change counts from the next round
+  const roundStake = round ? (round.stake ?? SIDE_GAME_STAKE) : nitStake
+  const stakeNote = roundStake !== nitStake ? ` ${amount(nitStake)} from the next round.` : ''
   const nitStatus = !table.nit_game
     ? ''
     : round?.last
-      ? ` ${round.dice.length} of ${round.players.length - 1} dice won. Switches off when this round ends.`
+      ? ` ${round.dice.length} of ${round.players.length - 1} dice won. Switches off when this round ends.${stakeNote}`
       : round
-        ? ` ${round.dice.length} of ${round.players.length - 1} dice won.`
+        ? ` ${round.dice.length} of ${round.players.length - 1} dice won.${stakeNote}`
         : ' A round starts with the next hand.'
+  const locked = !me || busy
   return (
     <div className="flex flex-col gap-5">
       <section className="flex flex-col gap-2">
         <h3 className={SECTION_TITLE}>Mini games</h3>
         <SettingRow
           title="Nit game (dice)"
-          detail={`One dice fewer than players. Win a pot outright (not a split) to take one. The last player without a dice pays everyone ${stake}.${nitStatus}`}
+          detail={`One dice fewer than players. Win a pot outright (not a split) to take one. The last player without a dice pays everyone ${amount(roundStake)}.${nitStatus}`}
+          below={
+            <StakePicker label="Nit game pays" value={nitStake} chips={amount} disabled={locked} onChange={(n) => command({ type: 'side_games', nitStake: n })} />
+          }
         >
-          <Switch label="Nit game" on={table.nit_game && !round?.last} disabled={!me || busy} onChange={(on) => command({ type: 'side_games', nit: on })} />
+          <Switch label="Nit game" on={table.nit_game && !round?.last} disabled={locked} onChange={(on) => command({ type: 'side_games', nit: on })} />
         </SettingRow>
-        <SettingRow title="7-2 game" detail={`Win a pot outright (not a split) with 7-2 (suited or not) and everyone in the hand pays you ${stake}.`}>
-          <Switch label="7-2 game" on={table.seven_two_game} disabled={!me || busy} onChange={(on) => command({ type: 'side_games', sevenTwo: on })} />
+        <SettingRow
+          title="7-2 game"
+          detail={`Win a pot outright (not a split) with 7-2 (suited or not) and everyone in the hand pays you ${amount(sevenTwoStake)}.`}
+          below={
+            <StakePicker
+              label="7-2 game pays"
+              value={sevenTwoStake}
+              chips={amount}
+              disabled={locked}
+              onChange={(n) => command({ type: 'side_games', sevenTwoStake: n })}
+            />
+          }
+        >
+          <Switch label="7-2 game" on={table.seven_two_game} disabled={locked} onChange={(on) => command({ type: 'side_games', sevenTwo: on })} />
         </SettingRow>
         <p className="text-[12px] text-[#9ca3af]">
           {me ? 'Changes apply to everyone at the table, from the next hand.' : 'Sit down to change these.'} Short of the money? The rest

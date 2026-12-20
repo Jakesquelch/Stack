@@ -19,8 +19,9 @@
  * - Once a hand ends, anyone dealt into it can show one or both of their cards, until the next hand is dealt.
  *   Anyone with "always show my cards" on has theirs turned over for them.
  *
- * Mini games (side games), switched on and off by anyone seated. Both pay SIDE_GAME_STAKE a player.
- * A hand plays by the mini games that were on when it was dealt: switching one on or off mid-hand counts
+ * Mini games (side games), switched on and off by anyone seated. Each pays its own stake a player
+ * (SIDE_GAME_STAKE unless changed), also set by anyone seated.
+ * A hand plays by the mini games (and 7-2 stake) that were on when it was dealt: changing them mid-hand counts
  * from the next hand, so nobody can dodge (or claim) a payout once they've seen their cards.
  * - 7-2 game: win a pot outright (not a split) holding 7-2 (suited or offsuit) and everyone else dealt in pays you.
  *   The cards are turned over for you, as proof.
@@ -30,7 +31,8 @@
  *   round. Players who leave the table drop out of the round (with their dice). Players who sit down
  *   mid-round join the next. Switching it off once a dice has been won doesn't throw the round away: it's
  *   played to the end (the loser still pays), then the game switches off. Switching it back on before then
- *   carries on as normal.
+ *   carries on as normal. A round pays the stake set when it started: changing it counts from the next round,
+ *   so nobody can cut what they owe once they're the last without a dice.
  * - If a payer is short, they pay what they have and the rest is added to their buy-in, as if they'd
  *   topped up to pay it. So chips still add up and the settle-up stays right.
  */
@@ -74,8 +76,12 @@ export const SHOWDOWN_EXTRA_MS = 2_500
 export const RUNOUT_STREET_MS = 1_800
 /** Extra pause after a hand that pays out a mini game, so everyone can read who pays whom */
 export const SIDE_GAME_EXTRA_MS = 3_000
-/** What each player pays in a mini game: 50p in real mode, 50 chips in casual */
+/** What each player pays in a mini game unless the table changes it: 50p in real mode, 50 chips in casual */
 export const SIDE_GAME_STAKE = 50
+/** The stakes the app offers for a mini game */
+export const SIDE_GAME_STAKES = [25, 50, 75]
+/** The most a mini game can be set to pay */
+export const MAX_SIDE_GAME_STAKE = 500
 /** Timeouts in a row (while connected) before you're sat out */
 export const TIMEOUTS_TO_SIT_OUT = 2
 
@@ -112,14 +118,16 @@ export type Seat = {
   handsPlayed: number
 }
 
-/** Which mini games are on */
-export type SideGames = { nit: boolean; sevenTwo: boolean }
+/** Which mini games are on, and what each pays a player */
+export type SideGames = { nit: boolean; sevenTwo: boolean; nitStake: number; sevenTwoStake: number }
 
 /**
  * The nit game in progress: who's in this round, and who has won a dice (in the order they won them).
+ * `stake`: what the loser pays each player, fixed when the round started (rounds from before stakes could
+ * change have none: SIDE_GAME_STAKE).
  * `last`: switched off mid-round, so the game switches off when this round ends
  */
-export type NitRound = { players: string[]; dice: string[]; last?: boolean }
+export type NitRound = { players: string[]; dice: string[]; stake?: number; last?: boolean }
 
 /** One player paying another in a mini game. `short` of it couldn't come from their stack (added to their buy-in) */
 export type Payment = { from: string; to: string; amount: number; short: number }
@@ -210,8 +218,8 @@ export type Command =
   | { type: 'start' }
   /** After the hand: turn over some of your cards (0 = first, 1 = second) */
   | { type: 'show'; cards: number[] }
-  /** Turn mini games on or off (leave one out to keep it as it is) */
-  | { type: 'side_games'; nit?: boolean; sevenTwo?: boolean }
+  /** Turn mini games on or off, or change what they pay (leave one out to keep it as it is) */
+  | { type: 'side_games'; nit?: boolean; sevenTwo?: boolean; nitStake?: number; sevenTwoStake?: number }
   /** "Always show my cards" */
   | { type: 'auto_show'; on: boolean }
 
@@ -260,7 +268,7 @@ export function newTable(id: string, hostPlayer: string, settings: TableSettings
     handCount: 0,
     seats: [],
     hand: null,
-    sideGames: { nit: false, sevenTwo: false },
+    sideGames: { nit: false, sevenTwo: false, nitStake: SIDE_GAME_STAKE, sevenTwoStake: SIDE_GAME_STAKE },
     nitRound: null,
   }
 }
@@ -362,6 +370,14 @@ function run(t: Table, playerId: string, c: Command, ctx: Context) {
       for (const v of [c.nit, c.sevenTwo]) {
         if (v !== undefined && typeof v !== 'boolean') throw new TableError('bad_command', 'Mini games are on or off')
       }
+      for (const v of [c.nitStake, c.sevenTwoStake]) {
+        if (v !== undefined && !(Number.isSafeInteger(v) && v > 0 && v <= MAX_SIDE_GAME_STAKE)) {
+          throw new TableError('bad_amount', `A mini game pays a whole amount from 1 to ${MAX_SIDE_GAME_STAKE}`)
+        }
+      }
+      // from the next hand (7-2) or the next round (nit): see the rules at the top
+      if (c.nitStake !== undefined) t.sideGames.nitStake = c.nitStake
+      if (c.sevenTwoStake !== undefined) t.sideGames.sevenTwoStake = c.sevenTwoStake
       if (c.nit !== undefined) {
         const round = t.nitRound
         if (c.nit) {
@@ -579,7 +595,7 @@ function sideGames(t: Table) {
   if (h.games.sevenTwo) {
     for (const w of soleWinners) {
       if (!isSevenTwo(w.hole)) continue
-      const payments = e.players.filter((p) => p.id !== w.id).map((p) => pay(t, p.id, w.id))
+      const payments = e.players.filter((p) => p.id !== w.id).map((p) => pay(t, p.id, w.id, h.games.sevenTwoStake))
       h.side.push({ type: 'seven_two', winner: w.id, cards: w.hole.slice(), payments })
       // the proof: turned over for everyone (it may have won without a showdown)
       h.revealed[w.id] = [0, 1]
@@ -603,7 +619,8 @@ function sideGames(t: Table) {
     let over = round.players.length < 2
     if (!over && without.length === 1) {
       const loser = without[0]
-      const payments = round.players.filter((id) => id !== loser).map((id) => pay(t, loser, id))
+      const stake = round.stake ?? SIDE_GAME_STAKE
+      const payments = round.players.filter((id) => id !== loser).map((id) => pay(t, loser, id, stake))
       h.side.push({ type: 'nit_lost', loser, players: round.players.slice(), dice: round.dice.slice(), payments })
       over = true
     }
@@ -616,14 +633,14 @@ function sideGames(t: Table) {
 }
 
 /** One mini game payment. Whatever the payer's stack can't cover is added to their buy-in */
-function pay(t: Table, from: string, to: string): Payment {
+function pay(t: Table, from: string, to: string, stake: number): Payment {
   const payer = seatOf(t, from)
-  const paid = Math.min(payer.stack, SIDE_GAME_STAKE)
-  const short = SIDE_GAME_STAKE - paid
+  const paid = Math.min(payer.stack, stake)
+  const short = stake - paid
   payer.stack -= paid
   payer.boughtIn += short
-  seatOf(t, to).stack += SIDE_GAME_STAKE
-  return { from, to, amount: SIDE_GAME_STAKE, short }
+  seatOf(t, to).stack += stake
+  return { from, to, amount: stake, short }
 }
 
 /** What the pause after a hand depends on: a server hand or the app's PublicHand */
@@ -680,7 +697,7 @@ function deal(t: Table, ctx: Context): boolean {
   t.handCount++
   for (const s of players) s.handsDealt++
   // a new nit round starts with everyone dealt in
-  if (t.sideGames.nit && !t.nitRound) t.nitRound = { players: players.map((s) => s.playerId), dice: [] }
+  if (t.sideGames.nit && !t.nitRound) t.nitRound = { players: players.map((s) => s.playerId), dice: [], stake: t.sideGames.nitStake }
   t.hand = { id: ctx.newId(), handNo: t.handCount, engine, clock: null, graceUsed: [], finished: false, revealed: {}, side: [], games: { ...t.sideGames } }
   syncStacks(t)
   return true

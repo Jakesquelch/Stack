@@ -10,7 +10,7 @@
  * `buy_ins` row, leaving sets `game_players.final_stack_pence`, and ending the session settles the game.
  */
 import { settle, type Transfer } from '../settle.ts'
-import { type NitRound, publicHand, type Seat, type Table, type TableHand } from './table.ts'
+import { type NitRound, publicHand, type Seat, type SideGames, SIDE_GAME_STAKE, type Table, type TableHand } from './table.ts'
 
 export type TableRow = {
   id: string
@@ -31,6 +31,8 @@ export type TableRow = {
   hand_count: number
   nit_game: boolean
   seven_two_game: boolean
+  nit_stake: number
+  seven_two_stake: number
   nit_round: NitRound | null
   version: number
 }
@@ -102,7 +104,7 @@ export type Money = {
 export type Save = {
   p_table: Pick<
     TableRow,
-    'id' | 'status' | 'closing' | 'button_player' | 'next_hand_at' | 'hand_count' | 'nit_game' | 'seven_two_game' | 'nit_round'
+    'id' | 'status' | 'closing' | 'button_player' | 'next_hand_at' | 'hand_count' | 'nit_game' | 'seven_two_game' | 'nit_stake' | 'seven_two_stake' | 'nit_round'
   >
   p_version: number
   p_seats: SeatRow[]
@@ -117,6 +119,13 @@ const ms = (s: string | null) => (s === null ? null : Date.parse(s))
 
 export function fromLoaded(l: Loaded): { table: Table; version: number; lastSeen: Record<string, number>; now: number } {
   const r = l.table
+  const sideGames = {
+    nit: r.nit_game,
+    sevenTwo: r.seven_two_game,
+    // tables saved before stakes could change have none
+    nitStake: r.nit_stake ?? SIDE_GAME_STAKE,
+    sevenTwoStake: r.seven_two_stake ?? SIDE_GAME_STAKE,
+  }
   const table: Table = {
     id: r.id,
     settings: {
@@ -138,11 +147,18 @@ export function fromLoaded(l: Loaded): { table: Table; version: number; lastSeen
     handCount: r.hand_count,
     seats: l.seats.map(seatFromRow).sort((a, b) => a.order - b.order),
     // hands saved before cards could be shown after the hand have no `revealed`, or before mini games no
-    // `side` or `games` (they play by what's on now)
+    // `side` or `games` (they play by what's on now), or before stakes could change no stakes (the old 50)
     hand: l.hand
-      ? { ...l.hand, revealed: l.hand.revealed ?? {}, side: l.hand.side ?? [], games: l.hand.games ?? { nit: r.nit_game, sevenTwo: r.seven_two_game } }
+      ? {
+        ...l.hand,
+        revealed: l.hand.revealed ?? {},
+        side: l.hand.side ?? [],
+        games: l.hand.games
+          ? { nitStake: SIDE_GAME_STAKE, sevenTwoStake: SIDE_GAME_STAKE, ...(l.hand.games as Pick<SideGames, 'nit' | 'sevenTwo'> & Partial<SideGames>) }
+          : { ...sideGames },
+      }
       : null,
-    sideGames: { nit: r.nit_game, sevenTwo: r.seven_two_game },
+    sideGames,
     nitRound: r.nit_round,
   }
   const lastSeen = Object.fromEntries(Object.entries(l.presence).map(([id, at]) => [id, Date.parse(at)]))
@@ -170,6 +186,8 @@ export function tableRow(t: Table, version = 0): TableRow {
     hand_count: t.handCount,
     nit_game: t.sideGames.nit,
     seven_two_game: t.sideGames.sevenTwo,
+    nit_stake: t.sideGames.nitStake,
+    seven_two_stake: t.sideGames.sevenTwoStake,
     nit_round: t.nitRound,
     version,
   }
@@ -270,6 +288,8 @@ export function toSave(before: Table, after: Table, version: number, touch: stri
     hand_count: row.hand_count,
     nit_game: row.nit_game,
     seven_two_game: row.seven_two_game,
+    nit_stake: row.nit_stake,
+    seven_two_stake: row.seven_two_stake,
     nit_round: row.nit_round,
   }
   const before_ = tableRow(before)

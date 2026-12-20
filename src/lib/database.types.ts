@@ -500,7 +500,9 @@ export type Database = {
           next_hand_at: string | null
           nit_game: boolean
           nit_round: Json | null
+          nit_stake: number
           seven_two_game: boolean
+          seven_two_stake: number
           small_blind: number
           status: string
           time_bank_seconds: number
@@ -525,7 +527,9 @@ export type Database = {
           next_hand_at?: string | null
           nit_game?: boolean
           nit_round?: Json | null
+          nit_stake?: number
           seven_two_game?: boolean
+          seven_two_stake?: number
           small_blind: number
           status?: string
           time_bank_seconds?: number
@@ -549,7 +553,9 @@ export type Database = {
           next_hand_at?: string | null
           nit_game?: boolean
           nit_round?: Json | null
+          nit_stake?: number
           seven_two_game?: boolean
+          seven_two_stake?: number
           small_blind?: number
           status?: string
           time_bank_seconds?: number
