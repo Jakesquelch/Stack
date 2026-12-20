@@ -38,7 +38,7 @@ import {
 } from '../../lib/tableView'
 import { useChatAlerts } from '../../lib/useChatAlerts'
 import { useStory } from '../../lib/useStory'
-import { ActionBar, type BetAction, ShowBar } from './ActionBar'
+import { ActionBar, type BetAction, CheckFoldBox, ShowBar } from './ActionBar'
 import { ChatButton, ChatPanel, ChatPreview } from './Chat'
 import { BuyInDialog, GOLD_BUTTON, LoungeDialog, PLAIN_BUTTON } from './BuyInDialog'
 import { GamePanel, PANEL_WIDTH, type PanelTab } from './GamePanel'
@@ -260,6 +260,28 @@ export function TableView({
     }
   }, [myTurn])
 
+  const act = (action: BetAction) => {
+    if (!h) return
+    play('press')
+    void run({ type: 'act', handNo: h.handNo, seq: h.log.length, action }, pendingEntry(h, action) ?? undefined)
+  }
+
+  // ---- Check / Fold ticked in advance: the moment it's your turn, check if you can, otherwise fold.
+  // One go only (it unticks once it acts), and it's for this hand only.
+  const [checkFoldHand, setCheckFoldHand] = useState<number | null>(null)
+  const checkFold = !!h && checkFoldHand === h.handNo
+  // not while your own action is on its way: the pending fold or all-in is only in the log, not in players yet
+  const canPreAct = handLive && !myTurn && !pending && !!inHandPlayer && !inHandPlayer.folded && !inHandPlayer.allIn
+  useEffect(() => {
+    if (!myTurn || !checkFold || busy || !h?.legal) return
+    // your turn arriving comes from the server, so this has to be an effect, not a click handler
+    // oxlint-disable-next-line react/set-state-in-effect
+    setCheckFoldHand(null)
+    act(h.legal.canCheck ? { type: 'check' } : { type: 'fold' })
+    // only reacts to your turn arriving (act reads the latest hand)
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [myTurn, checkFold, busy])
+
   if (t.status === 'finished') return <Results table={t} seats={allSeats} name={nameOf} chips={chips} myPlayerId={myPlayerId} />
 
   // ---- seats round the table, starting from me (or leaving the bottom free for watchers)
@@ -359,12 +381,7 @@ export function TableView({
   })()
 
   const maxTopUp = me ? t.max_buy_in - me.stack - me.pending_top_up - (handLive ? (inHandPlayer?.totalBet ?? 0) : 0) : 0
-  const act = (action: BetAction) => {
-    if (!h) return
-    play('press')
-    void run({ type: 'act', handNo: h.handNo, seq: h.log.length, action }, pendingEntry(h, action) ?? undefined)
-  }
-  const command = (body: Record<string, unknown>, after?: () => void) => {
+  const command =(body: Record<string, unknown>, after?: () => void) => {
     void run(body).then((ok) => ok && after?.())
   }
   const potText = (() => {
@@ -663,7 +680,7 @@ export function TableView({
             style={{ bottom: drawerOpen ? 80 : 16, right: panelOpen ? PANEL_WIDTH + 16 : 16 }}
           >
             <AnimatePresence mode="wait">
-              {myTurn && h ? (
+              {myTurn && h && !checkFold ? (
                 <motion.div
                   key={`turn-${h.handNo}-${h.log.length}`}
                   initial={{ y: 40, opacity: 0 }}
@@ -672,6 +689,16 @@ export function TableView({
                   transition={{ type: 'spring', stiffness: 420, damping: 32 }}
                 >
                   <ActionBar hand={h} chips={chips} parseChips={parseChips} pending={busy} status={myStatus} onAct={act} />
+                </motion.div>
+              ) : canPreAct || checkFold ? (
+                <motion.div
+                  key="check-fold"
+                  initial={{ y: 40, opacity: 0 }}
+                  animate={{ y: 0, opacity: 1 }}
+                  exit={{ y: 24, opacity: 0, transition: { duration: 0.15 } }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                >
+                  <CheckFoldBox checked={checkFold} onChange={(on) => setCheckFoldHand(on && h ? h.handNo : null)} />
                 </motion.div>
               ) : canShow && h ? (
                 <motion.div

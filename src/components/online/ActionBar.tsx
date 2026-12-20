@@ -9,6 +9,9 @@ const RAISED =
 const RED = `${RAISED} border-[#a33a3a] bg-[#7f2121] shadow-[inset_0_2px_0_rgba(255,255,255,0.18),0_4px_0_#4a1212]`
 const GOLD = `${RAISED} border-[#c2973f] bg-[#9b6b1c] shadow-[inset_0_2px_0_rgba(255,255,255,0.22),0_4px_0_#5a3d0e]`
 
+/** How long after your turn appears before the bet buttons take taps */
+const TAP_GUARD_MS = 500
+
 function Key({ k }: { k: string }) {
   return <span className="ml-1.5 rounded border border-white/30 px-1 text-[11px] font-semibold text-white/70">{k}</span>
 }
@@ -51,6 +54,14 @@ export function ActionBar({
     setTyped(null)
     setRaising(false)
   }
+
+  // the bar slides in where the Check / Fold box was: ignore taps for a moment so a tap
+  // aimed at the box (or anything else that was there) can't land on Raise by accident
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    const id = setTimeout(() => setReady(true), TAP_GUARD_MS)
+    return () => clearTimeout(id)
+  }, [])
 
   const set = (to: number) => {
     setAmount(clampBet(to, legal))
@@ -118,7 +129,20 @@ export function ActionBar({
   const allIn = amount === legal.maxBetTo
 
   return (
-    <div className="flex w-[470px] flex-col gap-2">
+    <div
+      className="flex w-[470px] flex-col gap-2"
+      onClickCapture={(e) => {
+        if (ready) return
+        e.preventDefault()
+        e.stopPropagation()
+      }}
+      onPointerDownCapture={(e) => {
+        // stops the slider and the amount box too
+        if (ready) return
+        e.preventDefault()
+        e.stopPropagation()
+      }}
+    >
       {legal.canBet && (
         <>
           <div className="flex items-center gap-1.5">
@@ -192,6 +216,29 @@ export function ActionBar({
         )}
       </div>
       <div className="mt-0.5 text-right text-[12px] text-[#d1d5db]">{status}</div>
+    </div>
+  )
+}
+
+/**
+ * While waiting for your turn: decide up front to check if you can, otherwise fold.
+ * A big tap target so it's easy to hit on a phone.
+ */
+export function CheckFoldBox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <div className="flex w-[470px] justify-end">
+      <label
+        className="flex min-h-12 cursor-pointer items-center gap-3 rounded-[10px] border px-4 text-[16px] font-semibold select-none"
+        style={{ background: checked ? '#5a4318' : '#1b1c1e', borderColor: checked ? '#e9c46a' : '#44474c' }}
+      >
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+          className="h-5 w-5 cursor-pointer accent-[#e9c46a]"
+        />
+        Check / Fold
+      </label>
     </div>
   )
 }
