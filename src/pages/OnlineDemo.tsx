@@ -46,6 +46,22 @@ function freshTable(me: string, bots: number, mode: Mode): Table {
   return t
 }
 
+/** Gives a player these hole cards (swapping with whoever had them, so the deck has each card once) */
+function giveCards(t: Table, id: string, hole: string[]) {
+  const e = t.hand!.engine
+  const p = e.players.find((x) => x.id === id)
+  if (!p) return
+  for (const [i, card] of hole.entries()) {
+    for (const other of e.players) {
+      const j = other.hole.indexOf(card)
+      if (j >= 0) other.hole[j] = p.hole[i]
+    }
+    const k = e.deck.indexOf(card)
+    if (k >= 0) e.deck[k] = p.hole[i]
+    p.hole[i] = card
+  }
+}
+
 /** A bot's move: mostly sensible, sometimes not */
 function botMove(t: Table, style: Style): Command | null {
   const h = t.hand
@@ -84,9 +100,19 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
     latest.current = table
   }, [table])
 
+  // "Deal me 7-2": the next hand dealt gives you this 7-2, and the bots fold to you
+  const rig = useRef<{ cards: string[]; handNo: number | null } | null>(null)
+  const [rigLabel, setRigLabel] = useState<string | null>(null)
+
   const step = (player: string, command: Command) => {
     try {
       const next = apply(latest.current, player, command, ctx())
+      const r = rig.current
+      if (r && r.handNo === null && next.hand && !next.hand.finished) {
+        giveCards(next, myPlayerId, r.cards)
+        r.handNo = next.hand.handNo
+        setRigLabel(null)
+      }
       latest.current = next
       setTable(next)
       const h = next.hand
@@ -120,7 +146,9 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
     if (!BOTS.some((b) => b.id === actor)) return
     const id = setTimeout(
       () => {
-        const move = botMove(latest.current, style)
+        const t = latest.current
+        const rigged = rig.current?.handNo === t.hand?.handNo
+        const move = rigged ? { type: 'act' as const, handNo: t.hand!.handNo, seq: t.hand!.engine.log.length, action: { type: 'fold' as const } } : botMove(t, style)
         if (move) step(actor, move)
       },
       900 + Math.random() * 1400,
@@ -136,6 +164,8 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
 
   const reset = (bots = botCount, money = mode) => {
     const t = freshTable(myPlayerId, bots, money)
+    rig.current = null
+    setRigLabel(null)
     latest.current = t
     setTable(t)
     setFinished([])
@@ -214,6 +244,28 @@ export function OnlineDemo({ myPlayerId }: { myPlayerId: string }) {
                 <option value={2}>2</option>
                 <option value={3}>3</option>
               </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              Deal me 7-2 next hand
+              <select
+                className="rounded bg-[#26272a] px-2 py-1"
+                value=""
+                onChange={(e) => {
+                  if (!e.target.value) return
+                  const cards = e.target.value.split(' ')
+                  rig.current = { cards, handNo: null }
+                  setRigLabel(cards.join(' '))
+                  // the mini games count from the next hand, so switching them on now is in time
+                  const games = latest.current.sideGames
+                  if (!games.sevenTwo || !games.nit) step(myPlayerId, { type: 'side_games', sevenTwo: true, nit: true })
+                }}
+              >
+                <option value="">Choose…</option>
+                <option value="7h 2h">7♥ 2♥ (suited)</option>
+                <option value="2s 7s">2♠ 7♠ (suited)</option>
+                <option value="7d 2c">7♦ 2♣ (offsuit)</option>
+              </select>
+              {rigLabel && <span className="text-[#f6d27a]">Next hand: {rigLabel}</span>}
             </label>
             <button className="mt-1 cursor-pointer rounded bg-[#26272a] py-1.5 font-semibold" onClick={() => reset()}>
               Start again

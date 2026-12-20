@@ -704,6 +704,50 @@ describe('mini games', () => {
     chipsOk(t)
   })
 
+  for (const hole of [['7h', '2h'], ['2s', '7s'], ['7d', '2c']]) {
+    it(`7-2 (${hole.join(' ')}) with the dice game on: wins a dice and the 7-2 bounty in the same hand`, () => {
+      const t = table(['a', 'b', 'c'], { sevenTwo: true, nit: true })
+      giveCards(t, 'b', hole)
+      winHand(t, 'b')
+      expect(t.table.hand!.side).toEqual([
+        { type: 'seven_two', winner: 'b', cards: hole, payments: ['a', 'c'].map((from) => ({ from, to: 'b', amount: SIDE_GAME_STAKE, short: 0 })) },
+        { type: 'dice', playerId: 'b' },
+      ])
+      chipsOk(t)
+    })
+  }
+
+  it('7-2 suited with the dice game on: pays when the winner already has a dice, and when it ends the round', () => {
+    const t = table(['a', 'b', 'c'], { sevenTwo: true, nit: true })
+    winHand(t, 'a')
+    t.tick(NEXT_HAND_DELAY_MS)
+    // a already has a dice: still gets the 7-2 bounty
+    giveCards(t, 'a', ['7c', '2c'])
+    winHand(t, 'a')
+    expect(t.table.hand!.side).toEqual([
+      { type: 'seven_two', winner: 'a', cards: ['7c', '2c'], payments: ['b', 'c'].map((from) => ({ from, to: 'a', amount: SIDE_GAME_STAKE, short: 0 })) },
+    ])
+    t.tick(NEXT_HAND_DELAY_MS + SIDE_GAME_EXTRA_MS)
+    // b takes the last dice with 7-2 suited: c loses the round, b gets the bounty too
+    giveCards(t, 'b', ['2d', '7d'])
+    winHand(t, 'b')
+    expect(t.table.hand!.side.map((e) => e.type)).toEqual(['seven_two', 'dice', 'nit_lost'])
+    expect(t.table.hand!.side[0]).toMatchObject({ winner: 'b', cards: ['2d', '7d'] })
+    chipsOk(t)
+  })
+
+  it('7-2 suited wins at showdown: pays', () => {
+    const t = table(['a', 'b', 'c'], { sevenTwo: true, nit: true })
+    giveCards(t, 'a', ['7h', '2h'])
+    giveCards(t, 'b', ['3c', '4d'])
+    giveCards(t, 'c', ['5c', '9d'])
+    // a makes a flush
+    setBoard(t, ['Kh', '8h', '4h', 'Jc', 'Qs'])
+    showdown(t)
+    expect(t.table.hand!.side[0]).toMatchObject({ type: 'seven_two', winner: 'a', cards: ['7h', '2h'] })
+    chipsOk(t)
+  })
+
   it('7-2: with the game off, pays nothing', () => {
     const off = table(['a', 'b'], {})
     giveCards(off, 'a', ['7h', '2c'])
