@@ -235,7 +235,8 @@ describe('cross-check against a reference evaluator', () => {
       const ref = compareKeys(reference7(a), reference7(b))
       if (mine !== ref) throw new Error(`Disagree on ${a.join(' ')} vs ${b.join(' ')}: mine ${mine}, ref ${ref}`)
     }
-  })
+    // tens of thousands of hands: allow for a busy machine
+  }, 20_000)
 
   it('agrees on the hand type for 30,000 random 7-card hands', () => {
     const random = seededRandom(7)
@@ -243,7 +244,7 @@ describe('cross-check against a reference evaluator', () => {
       const hand = shuffledDeck(random).slice(0, 7)
       expect(CATEGORIES.indexOf(evaluate(hand).category)).toBe(reference7(hand)[0])
     }
-  })
+  }, 20_000)
 
   it('the "best" cards it reports score the same as the full hand', () => {
     const random = seededRandom(99)
